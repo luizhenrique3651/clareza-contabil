@@ -1,0 +1,13 @@
+services:
+  postgres:
+    ports:
+      - "127.0.0.1:${CLAREZA_DB_PORT:-5433}:5432"
+
+  backend:
+    environment:
+      SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-dev}
+      STRICT_PRODUCTION_MODE: "false"
+      ALLOW_HEADER_IDENTITY_FALLBACK: "false"
+      ALLOW_TEST_EMAIL_HEADER: "false"
+      HSTS_ENABLED: "false"
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:8088,http://127.0.0.1:8088,http://localhost:5173}

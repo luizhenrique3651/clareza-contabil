@@ -1,0 +1,10 @@
+target/
+.mvn/timing.properties
+*.log
+*.iml
+.idea/
+.git/
+.env
+.env.*
+hs_err_pid*
+replay_pid*
