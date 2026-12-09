@@ -44,6 +44,360 @@ h3,
   outline-offset: 2px;
 }
 
+.clz-workspace {
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+}
+
+.clz-workspace-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 1rem;
+  flex-wrap: wrap;
+}
+
+.clz-card {
+  background: #ffffff;
+  border: 1px solid var(--color-ivory-200);
+  border-radius: 12px;
+  padding: 1.25rem;
+}
+
+.clz-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 1rem;
+}
+
+.clz-kpi-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.clz-kpi-highlight {
+  border-color: var(--color-gold-500);
+  background: var(--color-ivory-50);
+}
+
+.clz-kpi-label {
+  font-size: 0.78rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--color-slate-500);
+  display: block;
+}
+
+.clz-kpi-value {
+  font-size: 1.35rem;
+  color: var(--color-navy-900);
+}
+
+.clz-kpi-sub,
+.clz-muted {
+  font-size: 0.85rem;
+  color: var(--color-slate-500);
+}
+
+.clz-tabs {
+  display: flex;
+  gap: 0.5rem;
+  border-bottom: 1px solid var(--color-ivory-200);
+  padding-bottom: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.clz-tab {
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  padding: 0.45rem 0.9rem;
+  font-family: var(--font-sans);
+  font-weight: 600;
+  color: var(--color-slate-700);
+  cursor: pointer;
+}
+
+.clz-tab.is-active {
+  background: var(--color-navy-900);
+  color: var(--color-ivory-50);
+  border-color: var(--color-gold-500);
+}
+
+.clz-btn {
+  border-radius: 8px;
+  padding: 0.45rem 0.9rem;
+  font-family: var(--font-sans);
+  font-weight: 600;
+  font-size: 0.875rem;
+  cursor: pointer;
+  border: 1px solid transparent;
+}
+
+.clz-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.clz-btn-primary {
+  background: var(--color-navy-900);
+  color: var(--color-ivory-50);
+  border-color: var(--color-gold-500);
+}
+
+.clz-btn-ghost {
+  background: var(--color-ivory-50);
+  color: var(--color-navy-900);
+  border-color: var(--color-ivory-200);
+}
+
+.clz-btn-danger {
+  background: var(--color-crimson-700);
+  color: #ffffff;
+}
+
+.clz-action-bar {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.clz-filter-bar {
+  display: flex;
+  gap: 1rem;
+  margin-bottom: 1rem;
+  flex-wrap: wrap;
+}
+
+.clz-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  font-size: 0.85rem;
+  color: var(--color-slate-700);
+}
+
+.clz-field input,
+.clz-field select {
+  padding: 0.45rem 0.65rem;
+  border: 1px solid var(--color-ivory-200);
+  border-radius: 8px;
+  font-family: var(--font-sans);
+  font-size: 0.9rem;
+  background: #ffffff;
+  color: var(--color-navy-900);
+}
+
+.clz-table-wrap {
+  overflow-x: auto;
+}
+
+.clz-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.9rem;
+}
+
+.clz-table th,
+.clz-table td {
+  text-align: left;
+  padding: 0.65rem 0.75rem;
+  border-bottom: 1px solid var(--color-ivory-200);
+}
+
+.clz-table th {
+  font-size: 0.78rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--color-slate-500);
+}
+
+.clz-table tr.is-selected {
+  background: var(--color-ivory-50);
+}
+
+.clz-badge {
+  display: inline-block;
+  padding: 0.15rem 0.55rem;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 700;
+  background: var(--color-ivory-200);
+  color: var(--color-navy-900);
+}
+
+.clz-badge-settled {
+  background: #dcfce7;
+  color: var(--color-emerald-700);
+}
+
+.clz-badge-overdue {
+  background: #fee2e2;
+  color: var(--color-crimson-700);
+}
+
+.clz-badge-partially_settled {
+  background: #fef3c7;
+  color: var(--color-amber-700);
+}
+
+.clz-badge-cancelled {
+  background: #e2e8f0;
+  color: var(--color-slate-700);
+}
+
+.clz-pagination {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.5rem;
+  margin-top: 1rem;
+}
+
+.clz-alert {
+  padding: 0.75rem 1rem;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  font-size: 0.9rem;
+}
+
+.clz-alert-error {
+  background: #fef2f2;
+  border-color: #fecaca;
+  color: var(--color-crimson-700);
+}
+
+.clz-alert-success {
+  background: #f0fdf4;
+  border-color: #bbf7d0;
+  color: var(--color-emerald-700);
+}
+
+.clz-alert-info {
+  background: var(--color-ivory-50);
+  border-color: var(--color-gold-400);
+  color: var(--color-navy-900);
+}
+
+.clz-code-tag {
+  margin-left: 0.5rem;
+  font-size: 0.75rem;
+  padding: 0.1rem 0.4rem;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.08);
+}
+
+.clz-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(11, 23, 39, 0.55);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+  z-index: 50;
+}
+
+.clz-modal {
+  background: #ffffff;
+  border-radius: 12px;
+  border: 1px solid var(--color-ivory-200);
+  padding: 1.5rem;
+  width: 100%;
+  max-width: 600px;
+  max-height: 90vh;
+  overflow-y: auto;
+}
+
+.clz-modal-header,
+.clz-drawer-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 1rem;
+  margin-bottom: 1rem;
+}
+
+.clz-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+}
+
+.clz-form-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 0.75rem;
+}
+
+.clz-form-row-3 {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 0.75rem;
+}
+
+.clz-modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.5rem;
+  margin-top: 0.5rem;
+}
+
+.clz-drawer {
+  background: #ffffff;
+  border: 1px solid var(--color-gold-400);
+  border-radius: 12px;
+  padding: 1.25rem;
+}
+
+.clz-drawer-body {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.clz-detail-summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 0.75rem;
+  background: var(--color-ivory-50);
+  padding: 0.9rem;
+  border-radius: 8px;
+}
+
+.clz-inline-panel {
+  background: var(--color-ivory-50);
+  border: 1px solid var(--color-ivory-200);
+  border-radius: 8px;
+  padding: 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.clz-list,
+.clz-timeline {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.clz-list-item,
+.clz-timeline-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.6rem 0.75rem;
+  border: 1px solid var(--color-ivory-200);
+  border-radius: 8px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

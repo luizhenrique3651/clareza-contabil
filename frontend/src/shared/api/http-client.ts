@@ -12,6 +12,7 @@ export interface ProblemDetails {
   instance?: string;
   code: string;
   requestId?: string;
+  retryAfterSeconds?: number;
   errors?: ValidationErrorItem[];
 }
 
@@ -23,12 +24,33 @@ export interface NavigationContextSelection {
 
 export class ClarezaApiError extends Error {
   public readonly problem: ProblemDetails;
+  public readonly retryAfterSeconds?: number;
 
-  constructor(problem: ProblemDetails) {
+  constructor(problem: ProblemDetails, retryAfterSeconds?: number) {
     super(problem.detail || problem.title);
     this.name = "ClarezaApiError";
-    this.problem = problem;
+    const resolvedRetry = retryAfterSeconds ?? problem.retryAfterSeconds;
+    this.retryAfterSeconds = resolvedRetry;
+    this.problem =
+      resolvedRetry !== undefined
+        ? { ...problem, retryAfterSeconds: resolvedRetry }
+        : problem;
   }
+}
+
+function parseRetryAfterSeconds(headerValue: string | null): number | undefined {
+  if (!headerValue) return undefined;
+  const trimmed = headerValue.trim();
+  if (/^\d+$/.test(trimmed)) {
+    const seconds = Number.parseInt(trimmed, 10);
+    return seconds > 0 ? seconds : undefined;
+  }
+  const targetMs = Date.parse(trimmed);
+  if (!Number.isNaN(targetMs)) {
+    const diffSeconds = Math.ceil((targetMs - Date.now()) / 1000);
+    return diffSeconds > 0 ? diffSeconds : undefined;
+  }
+  return undefined;
 }
 
 export function buildContextHeaders(
@@ -89,7 +111,8 @@ export async function apiRequest<T>(
         code: "UNEXPECTED_ERROR",
       };
     }
-    throw new ClarezaApiError(problem);
+    const retryAfterSeconds = parseRetryAfterSeconds(response.headers.get("Retry-After"));
+    throw new ClarezaApiError(problem, retryAfterSeconds);
   }
 
   return (await response.json()) as T;
