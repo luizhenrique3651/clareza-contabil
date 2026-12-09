@@ -115,5 +115,13 @@ export async function apiRequest<T>(
     throw new ClarezaApiError(problem, retryAfterSeconds);
   }
 
-  return (await response.json()) as T;
+  if (response.status === 204 || response.status === 205) {
+    return undefined as T;
+  }
+
+  const text = await response.text();
+  if (!text) {
+    return undefined as T;
+  }
+  return JSON.parse(text) as T;
 }

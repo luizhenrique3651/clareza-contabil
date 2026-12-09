@@ -1,4 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
+import { logoutSession } from "@/features/auth/auth-api";
 import {
   fetchIdentitySummary,
   IdentitySummary,
@@ -20,6 +21,7 @@ interface ApplicationContextValue {
   errorMessage: string | null;
   selectContext: (next: NavigationContextSelection) => Promise<void>;
   refreshIdentity: () => Promise<void>;
+  logout: () => Promise<void>;
 }
 
 const ApplicationContext = createContext<ApplicationContextValue | undefined>(undefined);
@@ -65,6 +67,8 @@ export function ApplicationProvider({ children }: { children: React.ReactNode })
           return;
         }
         if (status === 401) {
+          safeNavigationStorage.clear();
+          setIdentity(null);
           setViewState("unauthenticated");
           setErrorMessage(err.problem.detail);
           return;
@@ -111,6 +115,21 @@ export function ApplicationProvider({ children }: { children: React.ReactNode })
     await loadIdentity(current);
   }, [identity, loadIdentity]);
 
+  const logout = useCallback(async () => {
+    abortControllerRef.current?.abort();
+    requestSeqRef.current += 1;
+    try {
+      await logoutSession();
+    } catch {
+      // Mesmo se a sessão já expirou no servidor, limpa o estado local com segurança
+    } finally {
+      safeNavigationStorage.clear();
+      setIdentity(null);
+      setErrorMessage(null);
+      setViewState("unauthenticated");
+    }
+  }, []);
+
   return (
     <ApplicationContext.Provider
       value={{
@@ -119,6 +138,7 @@ export function ApplicationProvider({ children }: { children: React.ReactNode })
         errorMessage,
         selectContext,
         refreshIdentity,
+        logout,
       }}
     >
       {children}

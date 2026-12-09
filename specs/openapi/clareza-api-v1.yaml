@@ -117,6 +117,24 @@ components:
       schema:
         type: string
         enum: ["true", "false"]
+    RetryAfter:
+      description: Tempo mínimo de espera (em segundos) antes de tentar novamente após `429 RATE_LIMIT_EXCEEDED`.
+      required: true
+      schema:
+        type: integer
+        minimum: 1
+    SetSessionCookie:
+      description: "Cookie HttpOnly de sessão persistida (`user_sessions`): `clareza_session=<opaque>; HttpOnly; SameSite=Lax; Path=/; Max-Age=43200` (adiciona atributo `Secure` em HTTPS ou quando `clareza.security.headers.hsts-enabled=true`)."
+      required: true
+      schema:
+        type: string
+        example: "clareza_session=<opaque>; HttpOnly; SameSite=Lax; Path=/; Max-Age=43200"
+    ClearSessionCookie:
+      description: "Limpa o cookie HttpOnly `clareza_session` no navegador (`Max-Age=0`; adiciona `Secure` em HTTPS ou quando `hsts-enabled=true`)."
+      required: true
+      schema:
+        type: string
+        example: "clareza_session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0"
 
   responses:
     BadRequestContext:
@@ -151,6 +169,15 @@ components:
             $ref: "#/components/schemas/ProblemDetail"
     UnprocessableEntity:
       description: Falha de validação de domínio, formato decimal, cursor ou `Idempotency-Key` (`VALIDATION_ERROR`)
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/ProblemDetail"
+    TooManyRequests:
+      description: Limite de taxa excedido (`RATE_LIMIT_EXCEEDED` — `PreAuthIpRateLimitFilter` ou `AuthenticatedTenantRateLimitFilter`, conforme `ADR-008`)
+      headers:
+        Retry-After:
+          $ref: "#/components/headers/RetryAfter"
       content:
         application/problem+json:
           schema:
@@ -215,7 +242,7 @@ components:
           description: >
             Código estável de erro de máquina. Catálogo completo:
             400: `INVALID_CONTEXT_SELECTION`;
-            401: `AUTHENTICATION_REQUIRED`;
+            401: `AUTHENTICATION_REQUIRED`, `INVALID_CREDENTIALS`;
             403: `FORBIDDEN`, `IDENTITY_NOT_AUTHORIZED`, `NO_ACTIVE_MEMBERSHIP`, `TENANT_ISOLATION_VIOLATION`;
             404: `NOT_FOUND`, `PARTY_NOT_FOUND`, `CATEGORY_NOT_FOUND`, `COST_CENTER_NOT_FOUND`,
             `FINANCIAL_RECORD_NOT_FOUND`, `SETTLEMENT_NOT_FOUND`, `BANK_ACCOUNT_NOT_FOUND`,
@@ -232,6 +259,7 @@ components:
             `ACCOUNTING_PERIOD_CLOSED`, `ACCOUNTING_PERIOD_ALREADY_CLOSED`, `ACCOUNTING_PERIOD_NOT_CLOSED`,
             `ACCOUNTING_PERIOD_HAS_DRAFTS`;
             422: `VALIDATION_ERROR`;
+            429: `RATE_LIMIT_EXCEEDED`;
             503: `DATABASE_UNAVAILABLE`.
         requestId:
           type: string
@@ -253,8 +281,50 @@ components:
           type: [string, "null"]
 
     # =========================================================================
-    # IAM (GET /me)
+    # IAM (Autenticação /auth/* e GET /me)
     # =========================================================================
+    AuthLoginRequest:
+      type: object
+      additionalProperties: false
+      required: [email, password]
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 254
+        password:
+          type: string
+          minLength: 1
+          maxLength: 128
+          writeOnly: true
+
+    AuthSessionUser:
+      type: object
+      required: [id, email, name]
+      properties:
+        id:
+          type: string
+          format: uuid
+        email:
+          type: string
+          format: email
+        name:
+          type: string
+
+    AuthLoginResponse:
+      type: object
+      required: [authenticated, expiresAt, user]
+      description: "Confirmação de sessão autenticada emitida via cookie HttpOnly `clareza_session`. Nunca retorna o token de sessão no corpo JSON nem `password_hash`."
+      properties:
+        authenticated:
+          type: boolean
+          example: true
+        expiresAt:
+          type: string
+          format: date-time
+        user:
+          $ref: "#/components/schemas/AuthSessionUser"
+
     UserSummary:
       type: object
       required: [id, email, name, status]
@@ -2286,8 +2356,73 @@ components:
 
 paths:
   # ===========================================================================
-  # IAM — MeController
+  # IAM — AuthController (/auth/login, /auth/logout) e MeController (/me)
   # ===========================================================================
+  /auth/login:
+    post:
+      tags: [IAM]
+      operationId: loginWithPassword
+      summary: Autentica usuário com e-mail e senha, cria sessão persistida em `user_sessions` (`V8`/`V9`) e emite cookie HttpOnly `clareza_session`
+      description: >
+        Endpoint público (`security: []`), protegido por `PreAuthIpRateLimitFilter` (`ADR-008 §3.4`).
+        Consulta credenciais via função `SECURITY DEFINER` de `V12__auth_login_credentials_lookup.sql`,
+        verifica senha em tempo constante, persiste apenas o `SHA-256` (`token_hash`) em `user_sessions` (`V8`/`V9`)
+        e devolve o token opaco exclusivamente no header `Set-Cookie` (`HttpOnly; SameSite=Lax; Path=/; Max-Age=43200`; `Secure` em HTTPS/`hsts-enabled`).
+        Nunca retorna o token nem `password_hash` no corpo JSON e não loga PII/senha (`ADR-008 §2.1`).
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/RequestIdHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AuthLoginRequest"
+      responses:
+        "200":
+          description: Sessão autenticada criada e cookie `clareza_session` emitido
+          headers:
+            Set-Cookie:
+              $ref: "#/components/headers/SetSessionCookie"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthLoginResponse"
+        "401":
+          description: Credenciais inválidas ou conta inativa (`INVALID_CREDENTIALS`)
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+
+  /auth/logout:
+    post:
+      tags: [IAM]
+      operationId: logoutSession
+      summary: Revoga a sessão autenticada atual em `user_sessions` (`revoked_at = now()`) e limpa o cookie `clareza_session`
+      description: >
+        Exige sessão autenticada (`BearerSession` ou cookie `clareza_session`).
+        Executa `UPDATE user_sessions SET revoked_at = now()` sob `SET LOCAL ROLE clarity_app` + RLS (`user_sessions_isolation` / `V9`)
+        e envia header `Set-Cookie` com `Max-Age=0` para remover o cookie do navegador. Sem corpo de requisição ou resposta (`204 No Content`).
+      parameters:
+        - $ref: "#/components/parameters/RequestIdHeader"
+      responses:
+        "204":
+          description: Sessão revogada e cookie `clareza_session` limpo
+          headers:
+            Set-Cookie:
+              $ref: "#/components/headers/ClearSessionCookie"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+
   /me:
     get:
       tags: [IAM]

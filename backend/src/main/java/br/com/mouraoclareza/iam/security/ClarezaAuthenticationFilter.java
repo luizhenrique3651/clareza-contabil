@@ -91,7 +91,13 @@ public class ClarezaAuthenticationFilter extends OncePerRequestFilter {
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
         String path = request.getRequestURI();
-        return path != null && PUBLIC_ACTUATOR_EXACT_PATHS.contains(path);
+        if (path == null) {
+            return false;
+        }
+        if (PUBLIC_ACTUATOR_EXACT_PATHS.contains(path)) {
+            return true;
+        }
+        return "POST".equalsIgnoreCase(request.getMethod()) && "/api/v1/auth/login".equals(path);
     }
 
     @Override
@@ -114,12 +120,13 @@ public class ClarezaAuthenticationFilter extends OncePerRequestFilter {
                 );
                 request.setAttribute(IDENTITY_SUMMARY_REQUEST_ATTR, summary);
 
-                boolean isMeEndpoint = "/api/v1/me".equals(request.getRequestURI());
+                String uri = request.getRequestURI();
+                boolean allowWithoutBranch = "/api/v1/me".equals(uri) || "/api/v1/auth/logout".equals(uri);
                 String requestId = resolveRequestId(request);
                 AuthenticatedTenantContext tenantContext = directoryService.toAuthenticatedContext(
                         summary,
                         requestId,
-                        !isMeEndpoint
+                        !allowWithoutBranch
                 );
 
                 List<SimpleGrantedAuthority> authorities = tenantContext.permissions().stream()
@@ -213,7 +220,7 @@ public class ClarezaAuthenticationFilter extends OncePerRequestFilter {
         );
     }
 
-    private String extractSessionToken(HttpServletRequest request) {
+    public static String extractSessionToken(HttpServletRequest request) {
         String authHeader = request.getHeader("Authorization");
         if (authHeader != null && authHeader.regionMatches(true, 0, "Bearer ", 0, 7)) {
             return authHeader.substring(7).trim();

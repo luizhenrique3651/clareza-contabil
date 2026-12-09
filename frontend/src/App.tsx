@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { QueryClientProvider, useQueryClient } from "@tanstack/react-query";
 import { ApplicationProvider, useApplicationContext } from "@/features/context-selector/ApplicationContext";
 import { AccountingWorkspace } from "@/features/accounting/AccountingWorkspace";
+import { LoginPage } from "@/features/auth/LoginPage";
 import { FinancialWorkspace } from "@/features/financial/FinancialWorkspace";
 import { ReconciliationWorkspace } from "@/features/reconciliation/ReconciliationWorkspace";
 import { createClarezaQueryClient } from "@/shared/api/query-client";
@@ -10,13 +11,15 @@ import { ApplicationErrorBoundary } from "@/shared/components/ApplicationErrorBo
 type WorkspaceTab = "financial" | "reconciliation" | "accounting";
 
 function CommandCenterShell() {
-  const { viewState, identity, errorMessage, selectContext } = useApplicationContext();
+  const { viewState, identity, errorMessage, selectContext, logout } = useApplicationContext();
   const [activeTab, setActiveTab] = useState<WorkspaceTab>("financial");
+  const [loggingOut, setLoggingOut] = useState(false);
   const queryClient = useQueryClient();
 
   useEffect(() => {
-    if (viewState !== "authenticated") {
+    if (viewState === "unauthenticated" || viewState === "forbidden") {
       queryClient.clear();
+      setActiveTab("financial");
     }
   }, [viewState, queryClient]);
 
@@ -29,6 +32,10 @@ function CommandCenterShell() {
     );
   }
 
+  if (viewState === "unauthenticated") {
+    return <LoginPage />;
+  }
+
   if (viewState !== "authenticated" || !identity) {
     return (
       <main style={{ padding: "3rem", maxWidth: "960px", margin: "0 auto" }}>
@@ -36,6 +43,20 @@ function CommandCenterShell() {
         <section role="alert" className="clz-card">
           <h2>Acesso restrito ({viewState})</h2>
           <p>{errorMessage ?? "Autentique-se para acessar o ambiente operacional multiempresa."}</p>
+          <button
+            type="button"
+            className="clz-btn clz-btn-ghost"
+            disabled={loggingOut}
+            onClick={() => {
+              setLoggingOut(true);
+              void logout().finally(() => {
+                queryClient.clear();
+                setLoggingOut(false);
+              });
+            }}
+          >
+            {loggingOut ? "Saindo..." : "Sair"}
+          </button>
         </section>
       </main>
     );
@@ -126,6 +147,22 @@ function CommandCenterShell() {
               ))}
             </select>
           </label>
+
+          <button
+            type="button"
+            className="clz-btn clz-btn-ghost"
+            style={{ alignSelf: "flex-end" }}
+            disabled={loggingOut}
+            onClick={() => {
+              setLoggingOut(true);
+              void logout().finally(() => {
+                queryClient.clear();
+                setLoggingOut(false);
+              });
+            }}
+          >
+            {loggingOut ? "Saindo..." : "Sair"}
+          </button>
         </nav>
       </header>
 

@@ -98,6 +98,62 @@ public class AuditTrailService {
         return auditId;
     }
 
+    /**
+     * Registra evento de autenticação (AUTH_LOGIN / AUTH_LOGOUT) com escopo tenant+usuário sem exigir company_id.
+     */
+    public UUID recordAuthAuditLog(
+            UUID tenantId,
+            UUID actorUserId,
+            UUID sessionId,
+            String action,
+            UUID entityId,
+            Object afterData,
+            String ipHash,
+            String userAgent,
+            String requestId
+    ) {
+        UUID auditId = UUID.randomUUID();
+        String afterJson = afterData == null ? null : toJson(afterData);
+        Map<String, Object> metadataMap = new LinkedHashMap<>();
+        metadataMap.put("requestId", requestId);
+        String metadataJson = toJson(metadataMap);
+
+        String integrityHash = computeIntegrityHash(
+                tenantId,
+                null,
+                null,
+                actorUserId,
+                action,
+                "user_session",
+                entityId != null ? entityId.toString() : null,
+                null,
+                afterJson,
+                requestId
+        );
+
+        jdbcTemplate.update(
+                """
+                INSERT INTO audit_logs (
+                    id, tenant_id, company_id, branch_id, actor_user_id, session_id,
+                    action, entity_type, entity_id, before_data, after_data,
+                    metadata, ip_hash, user_agent, integrity_hash
+                ) VALUES (?, ?, NULL, NULL, ?, ?, ?, 'user_session', ?, NULL, ?::jsonb, ?::jsonb, ?, ?, ?)
+                """,
+                auditId,
+                tenantId,
+                actorUserId,
+                sessionId,
+                action,
+                entityId,
+                afterJson,
+                metadataJson,
+                ipHash,
+                userAgent,
+                integrityHash
+        );
+        return auditId;
+    }
+
     public String computeIntegrityHash(
             UUID tenantId,
             UUID companyId,
