@@ -1,0 +1,141 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      POSTGRES_DB: clarity_demo
+      POSTGRES_USER: clarity_demo
+      POSTGRES_PASSWORD: clarity_demo_local_only
+      TZ: America/Manaus
+    ports:
+      - "127.0.0.1:${CLAREZA_DEMO_DB_PORT:-5433}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U clarity_demo -d clarity_demo"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    volumes:
+      - clareza_pgdata_demo:/var/lib/postgresql/data
+    networks:
+      - clareza-demo-internal
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: jdbc:postgresql://postgres:5432/clarity_demo
+      DATABASE_USER: clarity_demo
+      DATABASE_PASSWORD: clarity_demo_local_only
+      PORT: "8080"
+      SPRING_PROFILES_ACTIVE: dev
+      STRICT_PRODUCTION_MODE: "false"
+      ALLOW_HEADER_IDENTITY_FALLBACK: "false"
+      ALLOW_TEST_EMAIL_HEADER: "false"
+      CLAREZA_LOG_FORMAT: json
+      CORS_ALLOWED_ORIGINS: "http://localhost:${CLAREZA_DEMO_HTTP_PORT:-8088},http://127.0.0.1:${CLAREZA_DEMO_HTTP_PORT:-8088}"
+      HSTS_ENABLED: "false"
+      RATE_LIMIT_ENABLED: "true"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/actuator/health/readiness || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 45s
+    deploy:
+      resources:
+        limits:
+          memory: 768M
+          cpus: "1.0"
+    networks:
+      - clareza-demo-internal
+
+  demo-seed:
+    image: postgres:16-alpine
+    restart: "no"
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      backend:
+        condition: service_healthy
+    environment:
+      PGPASSWORD: clarity_demo_local_only
+      SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-dev}
+      STRICT_PRODUCTION_MODE: ${STRICT_PRODUCTION_MODE:-false}
+    volumes:
+      - ./backend/src/test/resources/db/seed/seed.sql:/seed/seed.sql:ro
+      - ./scripts/seed-demo-user.sql:/seed/seed-demo-user.sql:ro
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        case ",$(echo "$${SPRING_PROFILES_ACTIVE:-}" | tr '[:upper:]' '[:lower:]')," in
+          *,prod,*|*,production,*|*,staging,*)
+            echo "ERRO: demo-seed bloqueado em ambiente prod/production/staging." >&2
+            exit 1
+            ;;
+        esac
+        if [ "$$(echo "$${STRICT_PRODUCTION_MODE:-false}" | tr '[:upper:]' '[:lower:]')" = "true" ]; then
+          echo "ERRO: demo-seed bloqueado quando STRICT_PRODUCTION_MODE=true." >&2
+          exit 1
+        fi
+        psql -v ON_ERROR_STOP=1 -h postgres -U clarity_demo -d clarity_demo -f /seed/seed.sql
+        psql -v ON_ERROR_STOP=1 -h postgres -U clarity_demo -d clarity_demo -f /seed/seed-demo-user.sql
+    networks:
+      - clareza-demo-internal
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /var/cache/nginx
+      - /var/run
+    depends_on:
+      backend:
+        condition: service_healthy
+      demo-seed:
+        condition: service_completed_successfully
+    ports:
+      - "127.0.0.1:${CLAREZA_DEMO_HTTP_PORT:-8088}:8080"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/ >/dev/null || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    deploy:
+      resources:
+        limits:
+          memory: 128M
+          cpus: "0.5"
+    networks:
+      - clareza-demo-internal
+
+networks:
+  clareza-demo-internal:
+    driver: bridge
+
+volumes:
+  clareza_pgdata_demo:

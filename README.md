@@ -38,23 +38,27 @@ O repositório segue **Spec-Driven Development (SDD)**, estruturado como um **Mo
 clareza-contabil/
 ├── specs/                        # Fonte de verdade das especificações (Spec-Driven Development)
 │   ├── openapi/                  # Contrato formal OpenAPI 3.1 (clareza-api-v1.yaml)
-│   ├── adr/                      # Architecture Decision Records individuais (ADR-001 a ADR-007)
+│   ├── adr/                      # Architecture Decision Records individuais (ADR-001 a ADR-008)
 │   └── features/                 # Especificações comportamentais BDD / Gherkin (pt-BR)
-├── backend/                      # Backend Java 21 LTS + Spring Boot 3.3 + Maven
+├── backend/                      # Backend Java 21 LTS + Spring Boot 3.3 + Maven + Dockerfile
 │   ├── src/main/java/br/com/mouraoclareza/
-│   │   ├── shared/               # Shared Kernel (Money, DomainIds, RLS, Idempotência, Auditoria, Cursores, RFC 9457)
-│   │   ├── iam/                  # Identidade, Sessões (user_sessions), RBAC e /api/v1/me
+│   │   ├── shared/               # Shared Kernel (Money, DomainIds, RLS, Idempotência, Auditoria, Cursores, Observabilidade, RFC 9457)
+│   │   ├── iam/                  # Identidade, Login/Logout (BCrypt + user_sessions), RBAC e /api/v1/me
 │   │   ├── financial/            # Catálogos, Contas a Pagar/Receber, Baixas, Cancelamentos e Eventos
 │   │   ├── reconciliation/       # Contas Bancárias, Importação OFX/CSV e Conciliação
-│   │   └── accounting/           # Motor Contábil de Partidas Dobradas (Plano de Contas, Diário, Razão, DRE)
+│   │   └── accounting/           # Motor Contábil de Partidas Dobradas (Plano de Contas, Diário, Regras, Razão, Balancete, DRE)
 │   └── src/main/resources/
-│       └── db/migration/         # Migrações SQL Flyway (V1__init.sql até V8__user_sessions_and_auth_hardening.sql)
-├── frontend/                     # Frontend React 19 + Vite 6 + TypeScript 5 + TanStack Query
+│       └── db/migration/         # Migrações SQL Flyway (V1__init.sql até V12__auth_login_credentials_lookup.sql)
+├── frontend/                     # Frontend React 19 + Vite 6 + TypeScript 5 + TanStack Query + Dockerfile/Nginx
 │   └── src/
-│       ├── features/             # Módulos de negócio (auth, context-selector, financial, reconciliation)
-│       ├── shared/api/           # Cliente HTTP tipado com suporte a RFC 9457 e cabeçalhos X-Clareza-*
+│       ├── features/             # Módulos de negócio (auth, context-selector, financial, reconciliation, accounting)
+│       ├── shared/api/           # Cliente HTTP tipado com suporte a RFC 9457, Retry-After (429) e cabeçalhos X-Clareza-*
 │       └── styles/               # Design System Mourão Clareza (Marinho, Dourado e Marfim)
-├── docs/                         # Documentação viva do projeto (Plano SDD, Roadmap Master, Índice de ADRs)
+├── scripts/                      # Scripts operacionais de teste/seed local (bloqueados em produção)
+├── docker-compose.yml            # Stack de produção (fail-fast ADR-008, STRICT_PRODUCTION_MODE=true)
+├── docker-compose.dev.yml        # Override de desenvolvimento local (inclui --profile demo)
+├── docker-compose.demo.yml       # Stack de teste local autocontida (zero .env, banco isolado + usuário demo automático)
+├── docs/                         # Documentação viva do projeto (Estado Atual, Roadmap Master, ADRs, Runbook Cutover)
 └── legacy/                       # Código legado congelado (Node.js/Vinext/Prisma) preservado como oráculo
 ```
 
@@ -62,44 +66,83 @@ clareza-contabil/
 
 ## 4. Documentação de Engenharia e ADRs
 
+- **[`docs/ESTADO_ATUAL.md`](./docs/ESTADO_ATUAL.md):** Estado consolidado do repositório e evidências dos gates aprovados.
 - **[`docs/PLANO_REFATORACAO_JAVA_REACT_SDD.md`](./docs/PLANO_REFATORACAO_JAVA_REACT_SDD.md):** Plano mestre de engenharia contendo as 4 Iniciativas, 8 Épicos (`EPIC-01` a `EPIC-08`), 12 Sprints e 25 Tasks (`CLZ-001` a `CLZ-025`).
 - **[`docs/ROADMAP_MASTER.md`](./docs/ROADMAP_MASTER.md):** Quadro de acompanhamento do progresso por Épico/Sprint e Task ativa.
-- **[`docs/DECISOES_ARQUITETURAIS.md`](./docs/DECISOES_ARQUITETURAIS.md):** Índice Roteador para Agentes de IA apontando para os 7 ADRs em [`specs/adr/`](./specs/adr):
+- **[`docs/CHECKLIST_CUTOVER_CLZ025.md`](./docs/CHECKLIST_CUTOVER_CLZ025.md):** Runbook de Go/No-Go, janela de cutover e rollback seguro.
+- **[`docs/DECISOES_ARQUITETURAIS.md`](./docs/DECISOES_ARQUITETURAIS.md):** Índice Roteador apontando para os 8 ADRs em [`specs/adr/`](./specs/adr):
   - [`ADR-001`](./specs/adr/ADR-001-java21-spring-modulith-hexagonal.md) — Java 21, Spring Boot e Arquitetura Hexagonal Modular
   - [`ADR-002`](./specs/adr/ADR-002-postgresql-rls-transaction-propagation.md) — PostgreSQL RLS e Propagação Transacional de Contexto
   - [`ADR-003`](./specs/adr/ADR-003-oauth2-jwt-and-persisted-sessions.md) — OAuth2/JWT e Sessões Persistidas (`user_sessions`)
-  - [`ADR-004`](./specs/adr/ADR-004-accounting-engine-double-entry.md) — Motor Contábil de Partidas Dobradas
+  - [`ADR-004`](./specs/adr/ADR-004-accounting-engine-double-entry.md) — Motor Contábil de Partidas Dobradas, Integração Automática e Relatórios
   - [`ADR-005`](./specs/adr/ADR-005-monetary-precision-and-manaus-timezone.md) — Precisão Monetária `NUMERIC(19,4)` e Fuso `America/Manaus`
   - [`ADR-006`](./specs/adr/ADR-006-idempotency-audit-and-bound-cursors.md) — Idempotência, Auditoria Imutável, Cursores e RFC 9457
   - [`ADR-007`](./specs/adr/ADR-007-react19-frontend-and-context-safety.md) — Frontend React 19, Prevenção de Corrida e *Zero-Trust*
+  - [`ADR-008`](./specs/adr/ADR-008-observability-hardening-and-cutover.md) — Observabilidade JSON Zero-PII, Hardening HTTP/Rate Limit e Cutover
 
 ---
 
 ## 5. Como Executar Localmente
 
 ### Pré-requisitos
-- **Java 21+** (OpenJDK) e **Maven 3.9+**
-- **Node.js 22+** e **npm 10+**
-- **Docker** e **Docker Compose** (para PostgreSQL 16 local)
+- **Docker** e **Docker Compose v2** (suficientes para rodar o ambiente completo em containers).
+- Para desenvolvimento/testes diretos na máquina host: **Java 21 LTS (JDK)**, **Maven 3.9+**, **Node.js 22+** e **npm 10+**.
 
-### 1. Subir o Banco de Dados PostgreSQL
+### Opção A — Teste Local Rápido (1 Comando, Zero `.env`, Usuário Demo Automático)
+
+Ideal para qualquer pessoa testar a aplicação completa localmente com **banco de dados de teste isolado** (`clarity_demo`, volume `clareza_pgdata_demo`), migrations Flyway `V1`–`V12` aplicadas automaticamente e **usuário demo pré-provisionado** (sem precisar criar `.env` nem rodar seed manual):
+
 ```bash
-docker compose up -d postgres
+docker compose -f docker-compose.demo.yml up --build -d
 ```
 
-### 2. Executar Testes e Subir o Backend (Spring Boot)
+- **URL:** `http://localhost:8088` (ou `http://127.0.0.1:8088`)
+- **Login Demo (uso estritamente local):**
+  - **E-mail:** `demo@clareza.local`
+  - **Senha:** `Clareza@Demo2026`
+  - **Contexto:** `Usuário Demo` (`company_admin` em **Grupo Horizonte (Fictício)** / **Horizonte Demo** / **Matriz Manaus**, com acesso completo a Financeiro, Conciliação Bancária e Contabilidade).
+- **Customizar portas (opcional):**
+  ```bash
+  CLAREZA_DEMO_HTTP_PORT=8090 CLAREZA_DEMO_DB_PORT=5434 docker compose -f docker-compose.demo.yml up --build -d
+  ```
+- **Encerrar e zerar o banco de teste local:**
+  ```bash
+  docker compose -f docker-compose.demo.yml down -v
+  ```
+
+> **Segurança:** O serviço `demo-seed` só existe em `docker-compose.demo.yml` e no profile `demo` de `docker-compose.dev.yml`, com trava *fail-fast* que aborta a execução caso `SPRING_PROFILES_ACTIVE` contenha `prod`/`production`/`staging` ou `STRICT_PRODUCTION_MODE=true`.
+
+### Opção B — Desenvolvimento Local com `.env` e Flag `--profile demo`
+
+Para usar o override de desenvolvimento sobre o Compose base (`docker-compose.yml` + `docker-compose.dev.yml`):
+
 ```bash
-# Executar a suíte de testes JUnit 5
+# 1. Configure seu .env local a partir do exemplo
+cp .env.example .env
+
+# 2. Suba já populando o usuário demo automaticamente com --profile demo
+docker compose -f docker-compose.yml -f docker-compose.dev.yml --profile demo up --build -d
+
+# (Opcional) Suba sem seed automático omitindo --profile demo; se quiser popular depois:
+./scripts/seed-local.sh
+```
+
+### Opção C — Produção (`ADR-008`, Fail-Fast)
+
+O arquivo [`docker-compose.yml`](./docker-compose.yml) exige obrigatoriamente `POSTGRES_PASSWORD` forte e `CORS_ALLOWED_ORIGINS` explícito no `.env` (nunca aceita defaults silenciosos nem inclui serviço de seed), executa com `STRICT_PRODUCTION_MODE=true`, containers não-root, `cap_drop: [ALL]`, `read_only: true` e bloqueio de `/actuator/metrics` e `/actuator/prometheus` na borda Nginx:
+
+```bash
+cp .env.example .env
+# Edite .env definindo POSTGRES_PASSWORD forte e CORS_ALLOWED_ORIGINS real
+docker compose up --build -d
+```
+
+### Opção D — Executar Testes Automatizados (Host)
+
+```bash
+# Backend: JUnit 5 + Testcontainers PostgreSQL 16 + Flyway V1–V12 + HexagonalArchitectureTest
 mvn -f backend/pom.xml test
 
-# Iniciar a API na porta 8080 (executa as migrations Flyway V1 a V8 automaticamente)
-mvn -f backend/pom.xml spring-boot:run
+# Frontend: TypeScript, Vitest + Testing Library e build de produção
+npm --prefix frontend run typecheck && npm --prefix frontend run test && npm --prefix frontend run build
 ```
-
-### 3. Executar o Frontend (React 19 + Vite 6)
-```bash
-cd frontend
-npm install
-npm run dev
-```
-Acesse a aplicação em `http://localhost:5173`.

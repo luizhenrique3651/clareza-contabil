@@ -1,14 +1,18 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Script idempotente para popular o banco de desenvolvimento local com o seed
-# oficial e provisionar uma sessão real em `user_sessions` (SHA-256) para
-# `ana.horizonte@example.invalid`, sem habilitar ALLOW_TEST_EMAIL_HEADER.
+# Script idempotente (USO ESTRITAMENTE LOCAL/DEV) para:
+# 1. Aplicar o seed oficial (`seed.sql`);
+# 2. Provisionar o usuário demo `demo@clareza.local` via `scripts/seed-demo-user.sql`
+#    para login via tela (`POST /api/v1/auth/login`);
+# 3. Provisionar uma sessão real em `user_sessions` (SHA-256) para
+#    `ana.horizonte@example.invalid`, sem habilitar ALLOW_TEST_EMAIL_HEADER.
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SEED_FILE="${ROOT_DIR}/backend/src/test/resources/db/seed/seed.sql"
+DEMO_USER_SQL_FILE="${ROOT_DIR}/scripts/seed-demo-user.sql"
 
-# Trava fail-fast anti-producao: nunca aplicar seed ou token estatico em prod/staging
+# Trava fail-fast anti-producao: nunca aplicar seed ou credencial/token local em prod/staging
 EFFECTIVE_PROFILES="${SPRING_PROFILES_ACTIVE:-}"
 EFFECTIVE_STRICT="${STRICT_PRODUCTION_MODE:-}"
 if [[ -f "${ROOT_DIR}/.env" ]]; then
@@ -35,6 +39,8 @@ fi
 
 POSTGRES_USER="${POSTGRES_USER:-clarity_owner}"
 POSTGRES_DB="${POSTGRES_DB:-clarity_mvp}"
+
+# Usuário com sessão pré-provisionada (smoke/API)
 DEMO_USER_EMAIL="ana.horizonte@example.invalid"
 DEMO_TENANT_ID="10000000-0000-4000-8000-000000000001"
 DEMO_USER_ID="40000000-0000-4000-8000-000000000001"
@@ -52,13 +58,22 @@ if [[ ! -f "${SEED_FILE}" ]]; then
   exit 1
 fi
 
+if [[ ! -f "${DEMO_USER_SQL_FILE}" ]]; then
+  echo "Erro: arquivo SQL do usuário demo não encontrado em ${DEMO_USER_SQL_FILE}." >&2
+  exit 1
+fi
+
 TOKEN_HASH="$(printf '%s' "${RAW_TOKEN}" | sha256sum | awk '{print tolower($1)}')"
 
-echo "[1/2] Aplicando seed.sql em ${POSTGRES_DB} (usuário ${POSTGRES_USER})..."
+echo "[1/3] Aplicando seed.sql em ${POSTGRES_DB} (usuário ${POSTGRES_USER})..."
 docker compose "${COMPOSE_ARGS[@]}" exec -T postgres \
   psql -v ON_ERROR_STOP=1 -U "${POSTGRES_USER}" -d "${POSTGRES_DB}" < "${SEED_FILE}"
 
-echo "[2/2] Provisionando sessão real em user_sessions para ${DEMO_USER_EMAIL}..."
+echo "[2/3] Provisionando usuário demo de login (demo@clareza.local) via seed-demo-user.sql..."
+docker compose "${COMPOSE_ARGS[@]}" exec -T postgres \
+  psql -v ON_ERROR_STOP=1 -U "${POSTGRES_USER}" -d "${POSTGRES_DB}" < "${DEMO_USER_SQL_FILE}"
+
+echo "[3/3] Provisionando sessão real em user_sessions para ${DEMO_USER_EMAIL}..."
 docker compose "${COMPOSE_ARGS[@]}" exec -T postgres \
   psql -v ON_ERROR_STOP=1 -U "${POSTGRES_USER}" -d "${POSTGRES_DB}" <<SQL
 BEGIN;
@@ -91,7 +106,10 @@ COMMIT;
 SQL
 
 echo ""
-echo "Seed e sessão provisionados com sucesso para ${DEMO_USER_EMAIL}."
-echo "Use o header ou cookie abaixo nas requisições locais:"
+echo "AVISO: Ambiente estritamente local/dev. Nunca use estas credenciais em produção."
+echo "Login via tela (POST /api/v1/auth/login):"
+echo "  E-mail: demo@clareza.local"
+echo "  Senha:  Clareza@Demo2026"
+echo "Sessão pré-provisionada (${DEMO_USER_EMAIL}):"
 echo "  Authorization: Bearer ${RAW_TOKEN}"
 echo "  Cookie: clareza_session=${RAW_TOKEN}"
