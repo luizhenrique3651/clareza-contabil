@@ -83,6 +83,7 @@ public final class BankReconciliationModels {
             String externalReference,
             String movementHash,
             String reconciliationStatus,
+            UUID activeReconciliationId,
             List<ReconciliationSuggestionView> suggestions,
             Instant createdAt
     ) {

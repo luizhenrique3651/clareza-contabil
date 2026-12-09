@@ -3,6 +3,7 @@ package br.com.mouraoclareza.shared.idempotency;
 import br.com.mouraoclareza.shared.exception.DomainValidationException;
 import br.com.mouraoclareza.shared.exception.IdempotencyConflictException;
 import br.com.mouraoclareza.shared.exception.ValidationErrorItem;
+import br.com.mouraoclareza.shared.observability.ClarezaMetrics;
 import br.com.mouraoclareza.shared.security.AuthenticatedTenantContext;
 import br.com.mouraoclareza.shared.security.TenantContextHolder;
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -10,6 +11,7 @@ import com.fasterxml.jackson.databind.MapperFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.databind.json.JsonMapper;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
@@ -34,9 +36,16 @@ public class IdempotencyExecutor {
 
     private final JdbcTemplate jdbcTemplate;
     private final ObjectMapper canonicalMapper;
+    private final ClarezaMetrics metrics;
 
     public IdempotencyExecutor(JdbcTemplate jdbcTemplate) {
+        this(jdbcTemplate, null);
+    }
+
+    @Autowired
+    public IdempotencyExecutor(JdbcTemplate jdbcTemplate, ClarezaMetrics metrics) {
         this.jdbcTemplate = Objects.requireNonNull(jdbcTemplate, "jdbcTemplate must not be null");
+        this.metrics = metrics;
         this.canonicalMapper = JsonMapper.builder()
                 .findAndAddModules()
                 .configure(MapperFeature.SORT_PROPERTIES_ALPHABETICALLY, true)
@@ -115,12 +124,18 @@ public class IdempotencyExecutor {
         if (!existing.isEmpty()) {
             StoredIdempotencyRecord record = existing.getFirst();
             if (!record.requestHash().equals(requestHash)) {
+                if (metrics != null) {
+                    metrics.recordIdempotency(operation, "conflict");
+                }
                 throw new IdempotencyConflictException(
                         "A chave de idempotência já foi utilizada com um payload diferente para esta operação."
                 );
             }
             try {
                 T replayedBody = canonicalMapper.readValue(record.responseBodyJson(), responseType);
+                if (metrics != null) {
+                    metrics.recordIdempotency(operation, "replayed");
+                }
                 return new IdempotentResult<>(record.responseStatus(), replayedBody, true);
             } catch (JsonProcessingException e) {
                 throw new IllegalStateException("Falha ao desserializar resposta idempotente armazenada.", e);
@@ -153,6 +168,9 @@ public class IdempotencyExecutor {
                 responseJson
         );
 
+        if (metrics != null) {
+            metrics.recordIdempotency(operation, "executed");
+        }
         return new IdempotentResult<>(executed.status(), executed.body(), false);
     }
 

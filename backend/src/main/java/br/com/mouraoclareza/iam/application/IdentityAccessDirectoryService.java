@@ -12,8 +12,10 @@ import br.com.mouraoclareza.shared.exception.AuthenticationRequiredException;
 import br.com.mouraoclareza.shared.exception.AuthorizationException;
 import br.com.mouraoclareza.shared.exception.InvalidContextSelectionException;
 import br.com.mouraoclareza.shared.security.AuthenticatedTenantContext;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.sql.Array;
 import java.sql.SQLException;
@@ -37,13 +39,31 @@ import java.util.UUID;
 public class IdentityAccessDirectoryService {
 
     private final JdbcTemplate jdbcTemplate;
+    private final TransactionTemplate transactionTemplate;
 
     public IdentityAccessDirectoryService(JdbcTemplate jdbcTemplate) {
+        this(jdbcTemplate, null);
+    }
+
+    @Autowired
+    public IdentityAccessDirectoryService(JdbcTemplate jdbcTemplate, TransactionTemplate transactionTemplate) {
         this.jdbcTemplate = Objects.requireNonNull(jdbcTemplate, "jdbcTemplate must not be null");
+        this.transactionTemplate = transactionTemplate;
     }
 
     public List<AccessRow> fetchAccessRowsByEmail(String rawEmail) {
         String email = normalizeEmail(rawEmail);
+        if (transactionTemplate != null) {
+            List<AccessRow> rows = transactionTemplate.execute(status -> {
+                jdbcTemplate.execute("SET LOCAL ROLE clarity_app");
+                return queryAccessRows(email);
+            });
+            return rows == null ? List.of() : rows;
+        }
+        return queryAccessRows(email);
+    }
+
+    private List<AccessRow> queryAccessRows(String email) {
         return jdbcTemplate.query(
                 """
                 SELECT tenant_id, tenant_name, user_id, display_name, email,
@@ -227,15 +247,13 @@ public class IdentityAccessDirectoryService {
                 })
                 .toList();
 
-        Set<String> permissions = new LinkedHashSet<>();
+        Set<String> rawPermissions = new LinkedHashSet<>();
         for (AccessRow r : applicableRows) {
             if (r.permissions() != null && !r.permissions().isEmpty()) {
-                permissions.addAll(r.permissions());
-            } else {
-                permissions.addAll(RolePermissionsCatalog.permissionsForRole(r.scope()));
+                rawPermissions.addAll(r.permissions());
             }
         }
-        permissions.add("context.read");
+        Set<String> permissions = RolePermissionsCatalog.expandEffectivePermissions(rawPermissions);
 
         boolean requiresBranchSelection = !hasCompanyAccess && activeBranch == null;
         boolean requiresCompanySelection = companiesById.size() > 1 && effectiveSelection.companyId() == null;

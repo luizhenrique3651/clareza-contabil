@@ -3,6 +3,7 @@ package br.com.mouraoclareza.iam.application;
 import br.com.mouraoclareza.iam.application.IdentityAccessDirectoryService.ContextSelection;
 import br.com.mouraoclareza.iam.domain.AccessRow;
 import br.com.mouraoclareza.iam.domain.IdentitySummary;
+import br.com.mouraoclareza.iam.domain.RolePermissionsCatalog;
 import br.com.mouraoclareza.shared.exception.AuthorizationException;
 import br.com.mouraoclareza.shared.exception.InvalidContextSelectionException;
 import br.com.mouraoclareza.shared.security.AuthenticatedTenantContext;
@@ -128,5 +129,69 @@ class IdentityAccessDirectoryServiceTest {
                 AuthorizationException.class,
                 () -> service.summarizeIdentityAccess(List.of(), ContextSelection.empty())
         );
+    }
+
+    @Test
+    @DisplayName("Papel sem permissões (no_permissions) deve falhar fechado sem herdar context.read nem fallback de escopo")
+    void shouldFailClosedWhenUserHasNoPermissions() {
+        List<AccessRow> noPermRows = List.of(
+                new AccessRow(
+                        TENANT_ID, "Grupo Mourão", USER_ID, "Gabi Sem Permissão", "gabi@mourao.example",
+                        "COMPANY", COMPANY_MATRIZ, "Mourão Matriz", BRANCH_MANAUS, "Unidade Manaus",
+                        List.of()
+                )
+        );
+
+        IdentitySummary summary = service.summarizeIdentityAccess(
+                noPermRows,
+                new ContextSelection(TENANT_ID, COMPANY_MATRIZ, BRANCH_MANAUS)
+        );
+        assertTrue(summary.activeContext().permissions().isEmpty());
+        assertTrue(RolePermissionsCatalog.permissionsForRole("COMPANY").isEmpty());
+        assertTrue(RolePermissionsCatalog.permissionsForRole("TENANT").isEmpty());
+        assertTrue(RolePermissionsCatalog.permissionsForRole("BRANCH").isEmpty());
+        assertTrue(RolePermissionsCatalog.permissionsForRole("UNKNOWN_ROLE").isEmpty());
+    }
+
+    @Test
+    @DisplayName("Deve expandir permissões legadas do banco para canônicas sem escalonar AP para AR")
+    void shouldExpandLegacyDbPermissionsWithoutApArEscalation() {
+        List<AccessRow> brunoRows = List.of(
+                new AccessRow(
+                        TENANT_ID, "Grupo Atlântico", USER_ID, "Bruno Lima", "bruno@mourao.example",
+                        "COMPANY", COMPANY_MATRIZ, "Atlântico Demo", BRANCH_MANAUS, "Matriz Recife",
+                        List.of(
+                                "companies.view",
+                                "financial.view",
+                                "financial.manage",
+                                "payables.view",
+                                "payables.manage",
+                                "receivables.view"
+                        )
+                )
+        );
+
+        IdentitySummary summary = service.summarizeIdentityAccess(
+                brunoRows,
+                new ContextSelection(TENANT_ID, COMPANY_MATRIZ, BRANCH_MANAUS)
+        );
+        var perms = summary.activeContext().permissions();
+
+        assertTrue(perms.contains("context.read"));
+        assertTrue(perms.contains("catalog.read"));
+        assertTrue(perms.contains("catalog.write"));
+        assertTrue(perms.contains("bank.read"));
+        assertTrue(perms.contains("bank.write"));
+        assertTrue(perms.contains("reconciliation.read"));
+        assertTrue(perms.contains("reconciliation.write"));
+        assertTrue(perms.contains("financial.read"));
+        assertTrue(perms.contains("payables.manage"));
+        assertTrue(perms.contains("receivables.view"));
+
+        // Bruno NÃO possui receivables.manage -> não pode herdar escrita/baixa/cancelamento global nem AR
+        assertFalse(perms.contains("receivables.manage"));
+        assertFalse(perms.contains("financial.write"));
+        assertFalse(perms.contains("financial.settle"));
+        assertFalse(perms.contains("financial.cancel"));
     }
 }

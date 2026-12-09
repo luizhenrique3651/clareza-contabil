@@ -59,6 +59,18 @@ public class BankReconciliationController {
                 .body(result.body());
     }
 
+    @GetMapping("/bank-statement-imports")
+    public ResponseEntity<CursorPageResponse<BankStatementImportView>> listStatementImports(
+            @RequestParam(value = "bankAccountId", required = false) String rawBankAccountId,
+            @RequestParam(value = "cursor", required = false) String cursor,
+            @RequestParam(value = "limit", defaultValue = "25") int limit
+    ) {
+        UUID bankAccountId = rawBankAccountId == null || rawBankAccountId.isBlank()
+                ? null
+                : DomainIds.parseUuid(rawBankAccountId, "bankAccountId", "INVALID_BANK_ACCOUNT_ID");
+        return ResponseEntity.ok(reconciliationService.listStatementImports(bankAccountId, cursor, limit));
+    }
+
     @PostMapping("/bank-statement-imports")
     public ResponseEntity<BankStatementImportView> importStatement(
             @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
@@ -81,6 +93,19 @@ public class BankReconciliationController {
                 ? null
                 : DomainIds.parseUuid(rawBankAccountId, "bankAccountId", "INVALID_BANK_ACCOUNT_ID");
         return ResponseEntity.ok(reconciliationService.listBankTransactions(bankAccountId, status, cursor, limit));
+    }
+
+    @GetMapping("/reconciliations")
+    public ResponseEntity<CursorPageResponse<BankReconciliationView>> listReconciliations(
+            @RequestParam(value = "bankAccountId", required = false) String rawBankAccountId,
+            @RequestParam(value = "status", required = false) String status,
+            @RequestParam(value = "cursor", required = false) String cursor,
+            @RequestParam(value = "limit", defaultValue = "25") int limit
+    ) {
+        UUID bankAccountId = rawBankAccountId == null || rawBankAccountId.isBlank()
+                ? null
+                : DomainIds.parseUuid(rawBankAccountId, "bankAccountId", "INVALID_BANK_ACCOUNT_ID");
+        return ResponseEntity.ok(reconciliationService.listReconciliations(bankAccountId, status, cursor, limit));
     }
 
     @PostMapping("/reconciliations/match")

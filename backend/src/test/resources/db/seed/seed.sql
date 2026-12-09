@@ -96,7 +96,8 @@ VALUES
   ('60000000-0000-4000-8000-000000000009', '10000000-0000-4000-8000-000000000001', 'users.manage', 'Gerenciar usuários'),
   ('60000000-0000-4000-8000-000000000010', '10000000-0000-4000-8000-000000000001', 'permissions.manage', 'Gerenciar perfis e permissões'),
   ('60000000-0000-4000-8000-000000000011', '10000000-0000-4000-8000-000000000001', 'risks.manage', 'Gerenciar riscos e planos de ação'),
-  ('60000000-0000-4000-8000-000000000012', '10000000-0000-4000-8000-000000000001', 'financial.manage', 'Gerenciar cadastros e eventos financeiros')
+  ('60000000-0000-4000-8000-000000000012', '10000000-0000-4000-8000-000000000001', 'financial.manage', 'Gerenciar cadastros e eventos financeiros'),
+  ('60000000-0000-4000-8000-000000000013', '10000000-0000-4000-8000-000000000001', 'accounting.manage', 'Gerenciar plano de contas, lançamentos e períodos contábeis')
 ON CONFLICT DO NOTHING;
 
 INSERT INTO role_permissions (tenant_id, role_id, permission_id)
@@ -637,7 +638,8 @@ VALUES
   ('61000000-0000-4000-8000-000000000005', '10000000-0000-4000-8000-000000000002', 'receivables.view', 'Visualizar contas a receber'),
   ('61000000-0000-4000-8000-000000000006', '10000000-0000-4000-8000-000000000002', 'accounting.view', 'Visualizar contabilidade'),
   ('61000000-0000-4000-8000-000000000007', '10000000-0000-4000-8000-000000000002', 'audit.view', 'Visualizar auditoria'),
-  ('61000000-0000-4000-8000-000000000008', '10000000-0000-4000-8000-000000000002', 'financial.manage', 'Gerenciar cadastros e eventos financeiros')
+  ('61000000-0000-4000-8000-000000000008', '10000000-0000-4000-8000-000000000002', 'financial.manage', 'Gerenciar cadastros e eventos financeiros'),
+  ('61000000-0000-4000-8000-000000000009', '10000000-0000-4000-8000-000000000002', 'accounting.manage', 'Gerenciar plano de contas, lançamentos e períodos contábeis')
 ON CONFLICT DO NOTHING;
 
 INSERT INTO role_permissions (tenant_id, role_id, permission_id)

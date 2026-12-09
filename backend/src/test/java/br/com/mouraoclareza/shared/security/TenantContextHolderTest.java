@@ -77,4 +77,42 @@ class TenantContextHolderTest {
             assertEquals(BRANCH_1, valid.branchId());
         });
     }
+
+    @Test
+    @DisplayName("Deve isolar permissões de Contas a Pagar (payables.*) e Contas a Receber (receivables.*) sem escalonamento")
+    void shouldEnforceStrictApArPermissionIsolation() {
+        AuthenticatedTenantContext payablesManagerOnly = new AuthenticatedTenantContext(
+                TENANT_1, USER_1, "ap@mourao.example", "Gestor AP", "COMPANY", false,
+                List.of(COMPANY_1), List.of(BRANCH_1), COMPANY_1, BRANCH_1,
+                Set.of("payables.view", "payables.manage", "receivables.view"),
+                "req-ap-1"
+        );
+
+        TenantContextHolder.runWithContext(payablesManagerOnly, () -> {
+            TenantContextHolder.requireRecordReadPermission("PAYABLE");
+            TenantContextHolder.requireRecordReadPermission("RECEIVABLE");
+            TenantContextHolder.requireRecordWritePermission("PAYABLE");
+            TenantContextHolder.requireRecordSettlePermission("PAYABLE");
+            TenantContextHolder.requireRecordCancelPermission("PAYABLE");
+
+            assertThrows(AuthorizationException.class, () -> TenantContextHolder.requireRecordWritePermission("RECEIVABLE"));
+            assertThrows(AuthorizationException.class, () -> TenantContextHolder.requireRecordSettlePermission("RECEIVABLE"));
+            assertThrows(AuthorizationException.class, () -> TenantContextHolder.requireRecordCancelPermission("RECEIVABLE"));
+            assertThrows(AuthorizationException.class, () -> TenantContextHolder.requirePermission("catalog.read"));
+        });
+
+        AuthenticatedTenantContext analystNoCancel = new AuthenticatedTenantContext(
+                TENANT_1, USER_1, "analyst@mourao.example", "Analista", "ANALYST", false,
+                List.of(COMPANY_1), List.of(BRANCH_1), COMPANY_1, BRANCH_1,
+                Set.of("financial.read", "financial.write", "financial.settle"),
+                "req-analyst-1"
+        );
+
+        TenantContextHolder.runWithContext(analystNoCancel, () -> {
+            TenantContextHolder.requireRecordWritePermission("PAYABLE");
+            TenantContextHolder.requireRecordSettlePermission("RECEIVABLE");
+            assertThrows(AuthorizationException.class, () -> TenantContextHolder.requireRecordCancelPermission("PAYABLE"));
+            assertThrows(AuthorizationException.class, () -> TenantContextHolder.requireRecordCancelPermission("RECEIVABLE"));
+        });
+    }
 }

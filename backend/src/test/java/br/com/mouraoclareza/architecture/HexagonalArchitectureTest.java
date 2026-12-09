@@ -30,7 +30,9 @@ class HexagonalArchitectureTest {
             "financial_events",
             "bank_accounts",
             "bank_statement_imports",
-            "bank_reconciliations"
+            "bank_reconciliations",
+            "chart_of_accounts",
+            "journal_lines"
     );
 
     @Test

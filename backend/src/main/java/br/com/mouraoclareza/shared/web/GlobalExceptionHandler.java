@@ -2,9 +2,13 @@ package br.com.mouraoclareza.shared.web;
 
 import br.com.mouraoclareza.shared.exception.ClarezaException;
 import br.com.mouraoclareza.shared.exception.ValidationErrorItem;
+import br.com.mouraoclareza.shared.observability.RequestCorrelationFilter;
 import br.com.mouraoclareza.shared.security.AuthenticatedTenantContext;
 import br.com.mouraoclareza.shared.security.TenantContextHolder;
 import jakarta.servlet.http.HttpServletRequest;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataAccessException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -12,6 +16,7 @@ import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 
+import java.sql.SQLException;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -24,6 +29,8 @@ import java.util.UUID;
  */
 @RestControllerAdvice
 public class GlobalExceptionHandler {
+
+    private static final Logger log = LoggerFactory.getLogger(GlobalExceptionHandler.class);
 
     @ExceptionHandler(ClarezaException.class)
     public ResponseEntity<Map<String, Object>> handleClarezaException(
@@ -77,13 +84,57 @@ public class GlobalExceptionHandler {
                 .body(body);
     }
 
+    @ExceptionHandler(DataAccessException.class)
+    public ResponseEntity<Map<String, Object>> handleDataAccessException(
+            DataAccessException ex,
+            HttpServletRequest request
+    ) {
+        String sqlState = extractSqlState(ex);
+        log.error("Database access error class={} sqlState={}", ex.getClass().getSimpleName(), sqlState);
+        return internalServerError(request);
+    }
+
+    @ExceptionHandler(Exception.class)
+    public ResponseEntity<Map<String, Object>> handleUnexpectedException(
+            Exception ex,
+            HttpServletRequest request
+    ) {
+        log.error("Unexpected error class={}", ex.getClass().getSimpleName());
+        return internalServerError(request);
+    }
+
+    private ResponseEntity<Map<String, Object>> internalServerError(HttpServletRequest request) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("type", "https://clareza.example/problems/internal-error");
+        body.put("title", "Internal Server Error");
+        body.put("status", HttpStatus.INTERNAL_SERVER_ERROR.value());
+        body.put("detail", "Erro interno inesperado ao processar a requisição.");
+        body.put("instance", request.getRequestURI());
+        body.put("code", "INTERNAL_ERROR");
+        body.put("requestId", resolveRequestId(request));
+        return ResponseEntity
+                .status(HttpStatus.INTERNAL_SERVER_ERROR)
+                .contentType(MediaType.APPLICATION_PROBLEM_JSON)
+                .body(body);
+    }
+
+    private static String extractSqlState(Throwable ex) {
+        Throwable current = ex;
+        while (current != null) {
+            if (current instanceof SQLException sqlEx && sqlEx.getSQLState() != null) {
+                return sqlEx.getSQLState();
+            }
+            current = current.getCause();
+        }
+        return "UNKNOWN";
+    }
+
     private String resolveRequestId(HttpServletRequest request) {
         AuthenticatedTenantContext ctx = TenantContextHolder.getNullableContext();
         if (ctx != null && ctx.requestId() != null) {
             return ctx.requestId();
         }
-        String header = request.getHeader("X-Request-Id");
-        return (header != null && !header.isBlank()) ? header.trim() : UUID.randomUUID().toString();
+        return RequestCorrelationFilter.resolveSanitizedRequestId(request);
     }
 
     private String titleForStatus(int status) {

@@ -60,6 +60,7 @@ public final class FinancialCatalogModels {
             String name,
             String kind,
             String direction,
+            UUID accountingAccountId,
             String status,
             Instant createdAt
     ) {
@@ -69,10 +70,15 @@ public final class FinancialCatalogModels {
             UUID branchId,
             String code,
             String name,
-            String kind
+            String kind,
+            UUID accountingAccountId
     ) {
+        public CreateCategoryRequest(UUID branchId, String code, String name, String kind) {
+            this(branchId, code, name, kind, null);
+        }
+
         public CreateCategoryRequest(String code, String name, String kind) {
-            this(null, code, name, kind);
+            this(null, code, name, kind, null);
         }
     }
 
@@ -104,6 +110,7 @@ public final class FinancialCatalogModels {
             String name,
             String type,
             String currencyCode,
+            UUID accountingAccountId,
             String status,
             Instant createdAt
     ) {
@@ -114,8 +121,18 @@ public final class FinancialCatalogModels {
             String code,
             String name,
             String type,
-            String currencyCode
+            String currencyCode,
+            UUID accountingAccountId
     ) {
+        public CreateFinancialAccountRequest(
+                UUID branchId,
+                String code,
+                String name,
+                String type,
+                String currencyCode
+        ) {
+            this(branchId, code, name, type, currencyCode, null);
+        }
     }
 
     public record CursorPageResponse<T>(

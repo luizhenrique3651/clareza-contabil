@@ -1,5 +1,6 @@
 package br.com.mouraoclareza.reconciliation.application;
 
+import br.com.mouraoclareza.accounting.application.AccountingAutoPostingService;
 import br.com.mouraoclareza.financial.domain.FinancialCatalogModels.CursorPageResponse;
 import br.com.mouraoclareza.financial.domain.FinancialCatalogModels.PageInfo;
 import br.com.mouraoclareza.reconciliation.domain.BankReconciliationDomainPolicy;
@@ -25,11 +26,13 @@ import br.com.mouraoclareza.shared.exception.ValidationErrorItem;
 import br.com.mouraoclareza.shared.idempotency.IdempotencyExecutor;
 import br.com.mouraoclareza.shared.idempotency.IdempotencyExecutor.IdempotentResult;
 import br.com.mouraoclareza.shared.idempotency.IdempotencyExecutor.ResponseEnvelope;
+import br.com.mouraoclareza.shared.observability.ClarezaMetrics;
 import br.com.mouraoclareza.shared.pagination.BoundCursorCodec;
 import br.com.mouraoclareza.shared.pagination.BoundCursorCodec.CursorScope;
 import br.com.mouraoclareza.shared.security.AuthenticatedTenantContext;
 import br.com.mouraoclareza.shared.security.RlsTransactionExecutor;
 import br.com.mouraoclareza.shared.security.TenantContextHolder;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -65,6 +68,35 @@ public class BankReconciliationService {
     private final RlsTransactionExecutor rlsExecutor;
     private final IdempotencyExecutor idempotencyExecutor;
     private final AuditTrailService auditTrailService;
+    private final AccountingAutoPostingService accountingAutoPostingService;
+    private final ClarezaMetrics metrics;
+
+    @Autowired
+    public BankReconciliationService(
+            JdbcTemplate jdbcTemplate,
+            RlsTransactionExecutor rlsExecutor,
+            IdempotencyExecutor idempotencyExecutor,
+            AuditTrailService auditTrailService,
+            AccountingAutoPostingService accountingAutoPostingService,
+            ClarezaMetrics metrics
+    ) {
+        this.jdbcTemplate = jdbcTemplate;
+        this.rlsExecutor = rlsExecutor;
+        this.idempotencyExecutor = idempotencyExecutor;
+        this.auditTrailService = auditTrailService;
+        this.accountingAutoPostingService = accountingAutoPostingService;
+        this.metrics = metrics;
+    }
+
+    public BankReconciliationService(
+            JdbcTemplate jdbcTemplate,
+            RlsTransactionExecutor rlsExecutor,
+            IdempotencyExecutor idempotencyExecutor,
+            AuditTrailService auditTrailService,
+            AccountingAutoPostingService accountingAutoPostingService
+    ) {
+        this(jdbcTemplate, rlsExecutor, idempotencyExecutor, auditTrailService, accountingAutoPostingService, null);
+    }
 
     public BankReconciliationService(
             JdbcTemplate jdbcTemplate,
@@ -72,10 +104,7 @@ public class BankReconciliationService {
             IdempotencyExecutor idempotencyExecutor,
             AuditTrailService auditTrailService
     ) {
-        this.jdbcTemplate = jdbcTemplate;
-        this.rlsExecutor = rlsExecutor;
-        this.idempotencyExecutor = idempotencyExecutor;
-        this.auditTrailService = auditTrailService;
+        this(jdbcTemplate, rlsExecutor, idempotencyExecutor, auditTrailService, null);
     }
 
     public CursorPageResponse<BankAccountView> listBankAccounts(String cursor, int rawLimit) {
@@ -468,6 +497,98 @@ public class BankReconciliationService {
         );
     }
 
+    public CursorPageResponse<BankStatementImportView> listStatementImports(
+            UUID bankAccountId,
+            String cursor,
+            int rawLimit
+    ) {
+        AuthenticatedTenantContext ctx = TenantContextHolder.requirePermission("bank.read");
+        int limit = clampLimit(rawLimit);
+        Map<String, Object> filters = new LinkedHashMap<>();
+        if (bankAccountId != null) {
+            filters.put("bankAccountId", bankAccountId.toString());
+        }
+
+        CursorScope scope = new CursorScope(
+                "bank_statement_imports",
+                ctx.tenantId(),
+                ctx.activeCompanyId(),
+                ctx.activeBranchId(),
+                "created_at_desc,id_desc",
+                filters
+        );
+        Map<String, Object> cursorPos = BoundCursorCodec.decodeCursor(cursor, scope);
+        Timestamp cursorCreatedAt = cursorPos == null
+                ? null
+                : Timestamp.from(Instant.parse(String.valueOf(cursorPos.get("createdAt"))));
+        UUID cursorId = cursorPos == null ? null : UUID.fromString(String.valueOf(cursorPos.get("id")));
+
+        return rlsExecutor.executeInTenantTransaction(ctx, () -> {
+            List<BankStatementImportView> rows = jdbcTemplate.query(
+                    """
+                    SELECT
+                        bi.id,
+                        bi.tenant_id,
+                        bi.company_id,
+                        bi.branch_id,
+                        bi.financial_account_id AS bank_account_id,
+                        bi.format::text AS format,
+                        bi.source_name AS file_name,
+                        bi.content_hash AS source_checksum,
+                        bi.total_rows,
+                        (bi.imported_rows - bi.possible_duplicates) AS inserted_lines,
+                        bi.possible_duplicates AS duplicate_lines,
+                        bi.created_at AS imported_at
+                      FROM bank_imports bi
+                     WHERE bi.tenant_id = ?
+                       AND bi.company_id = ?
+                       AND (?::uuid IS NULL OR bi.branch_id = ?::uuid)
+                       AND (?::uuid IS NULL OR bi.financial_account_id = ?::uuid)
+                       AND (?::timestamptz IS NULL OR (bi.created_at, bi.id) < (?::timestamptz, ?::uuid))
+                     ORDER BY bi.created_at DESC, bi.id DESC
+                     LIMIT ?
+                    """,
+                    (rs, rowNum) -> new BankStatementImportView(
+                            rs.getObject("id", UUID.class),
+                            rs.getObject("tenant_id", UUID.class),
+                            rs.getObject("company_id", UUID.class),
+                            rs.getObject("branch_id", UUID.class),
+                            rs.getObject("bank_account_id", UUID.class),
+                            rs.getString("format"),
+                            rs.getString("file_name"),
+                            rs.getString("source_checksum"),
+                            "NEW_IMPORT",
+                            rs.getInt("total_rows"),
+                            rs.getInt("inserted_lines"),
+                            rs.getInt("duplicate_lines"),
+                            rs.getTimestamp("imported_at").toInstant()
+                    ),
+                    ctx.tenantId(),
+                    ctx.activeCompanyId(),
+                    ctx.activeBranchId(),
+                    ctx.activeBranchId(),
+                    bankAccountId,
+                    bankAccountId,
+                    cursorCreatedAt,
+                    cursorCreatedAt,
+                    cursorId,
+                    limit + 1
+            );
+
+            boolean hasNext = rows.size() > limit;
+            List<BankStatementImportView> items = hasNext ? rows.subList(0, limit) : rows;
+            String nextCursor = null;
+            if (hasNext && !items.isEmpty()) {
+                BankStatementImportView last = items.getLast();
+                nextCursor = BoundCursorCodec.encodeCursor(scope, Map.of(
+                        "createdAt", last.importedAt().toString(),
+                        "id", last.id().toString()
+                ));
+            }
+            return new CursorPageResponse<>(items, new PageInfo(limit, hasNext, nextCursor));
+        });
+    }
+
     public CursorPageResponse<BankTransactionView> listBankTransactions(
             UUID bankAccountId,
             String statusFilter,
@@ -563,26 +684,25 @@ public class BankReconciliationService {
                             bt.description,
                             COALESCE(bt.external_id, bt.memo) AS external_reference,
                             bt.fingerprint AS movement_hash,
-                            CASE
-                                WHEN EXISTS (
-                                    SELECT 1
-                                      FROM bank_reconciliation_items bri
-                                      JOIN bank_reconciliation_groups brg
-                                        ON brg.tenant_id = bri.tenant_id
-                                       AND brg.company_id = bri.company_id
-                                       AND brg.id = bri.group_id
-                                      LEFT JOIN bank_reconciliation_reversals brr
-                                        ON brr.tenant_id = brg.tenant_id
-                                       AND brr.company_id = brg.company_id
-                                       AND brr.group_id = brg.id
-                                     WHERE bri.tenant_id = bt.tenant_id
-                                       AND bri.company_id = bt.company_id
-                                       AND bri.participant_kind = 'BANK_TRANSACTION'
-                                       AND bri.bank_transaction_id = bt.id
-                                       AND brr.id IS NULL
-                                ) THEN 'RECONCILED'
-                                ELSE 'UNMATCHED'
-                            END AS reconciliation_status,
+                            (
+                                SELECT brg.id
+                                  FROM bank_reconciliation_items bri
+                                  JOIN bank_reconciliation_groups brg
+                                    ON brg.tenant_id = bri.tenant_id
+                                   AND brg.company_id = bri.company_id
+                                   AND brg.id = bri.group_id
+                                  LEFT JOIN bank_reconciliation_reversals brr
+                                    ON brr.tenant_id = brg.tenant_id
+                                   AND brr.company_id = brg.company_id
+                                   AND brr.group_id = brg.id
+                                 WHERE bri.tenant_id = bt.tenant_id
+                                   AND bri.company_id = bt.company_id
+                                   AND bri.participant_kind = 'BANK_TRANSACTION'
+                                   AND bri.bank_transaction_id = bt.id
+                                   AND brr.id IS NULL
+                                 ORDER BY brg.reconciled_at DESC, brg.id DESC
+                                 LIMIT 1
+                            ) AS active_reconciliation_id,
                             bt.created_at
                           FROM bank_transactions bt
                          WHERE bt.tenant_id = ?
@@ -590,9 +710,16 @@ public class BankReconciliationService {
                            AND (?::uuid IS NULL OR bt.branch_id = ?::uuid)
                            AND (?::uuid IS NULL OR bt.financial_account_id = ?::uuid)
                     )
-                    SELECT *
+                    SELECT
+                        t.id, t.tenant_id, t.company_id, t.branch_id,
+                        t.bank_account_id, t.statement_import_id,
+                        t.booked_at, t.posted_date, t.direction, t.abs_amount,
+                        t.description, t.external_reference, t.movement_hash,
+                        t.active_reconciliation_id,
+                        CASE WHEN t.active_reconciliation_id IS NOT NULL THEN 'RECONCILED' ELSE 'UNMATCHED' END AS reconciliation_status,
+                        t.created_at
                       FROM tx_with_status t
-                     WHERE (?::text IS NULL OR t.reconciliation_status = ?::text)
+                     WHERE (?::text IS NULL OR (CASE WHEN t.active_reconciliation_id IS NOT NULL THEN 'RECONCILED' ELSE 'UNMATCHED' END) = ?::text)
                        AND (?::timestamptz IS NULL OR (t.booked_at, t.id) < (?::timestamptz, ?::uuid))
                      ORDER BY t.booked_at DESC, t.id DESC
                      LIMIT ?
@@ -603,6 +730,7 @@ public class BankReconciliationService {
                         Money amount = Money.ofBigDecimal(rs.getBigDecimal("abs_amount"));
                         String desc = rs.getString("description");
                         String extRef = rs.getString("external_reference");
+                        UUID activeReconciliationId = rs.getObject("active_reconciliation_id", UUID.class);
                         String recStatus = rs.getString("reconciliation_status");
 
                         List<ReconciliationSuggestionView> suggestions = List.of();
@@ -626,6 +754,7 @@ public class BankReconciliationService {
                                 extRef,
                                 rs.getString("movement_hash"),
                                 recStatus,
+                                activeReconciliationId,
                                 suggestions,
                                 rs.getTimestamp("booked_at").toInstant()
                         );
@@ -658,6 +787,158 @@ public class BankReconciliationService {
         });
     }
 
+    public CursorPageResponse<BankReconciliationView> listReconciliations(
+            UUID bankAccountId,
+            String statusFilter,
+            String cursor,
+            int rawLimit
+    ) {
+        AuthenticatedTenantContext ctx = TenantContextHolder.requirePermission("reconciliation.read");
+        int limit = clampLimit(rawLimit);
+        Map<String, Object> filters = new LinkedHashMap<>();
+        if (bankAccountId != null) {
+            filters.put("bankAccountId", bankAccountId.toString());
+        }
+        String normalizedStatus = null;
+        if (statusFilter != null && !statusFilter.isBlank()) {
+            String upper = statusFilter.trim().toUpperCase(Locale.ROOT);
+            normalizedStatus = switch (upper) {
+                case "ACTIVE", "MATCHED" -> "ACTIVE";
+                case "REVERSED", "UNDONE" -> "REVERSED";
+                default -> throw new DomainValidationException(List.of(
+                        new ValidationErrorItem(
+                                "status",
+                                "INVALID_RECONCILIATION_STATUS",
+                                "Status de conciliação inválido. Use ACTIVE, REVERSED, MATCHED ou UNDONE."
+                        )
+                ));
+            };
+            filters.put("status", normalizedStatus);
+        }
+
+        CursorScope scope = new CursorScope(
+                "reconciliations",
+                ctx.tenantId(),
+                ctx.activeCompanyId(),
+                ctx.activeBranchId(),
+                "reconciled_at_desc,id_desc",
+                filters
+        );
+        Map<String, Object> cursorPos = BoundCursorCodec.decodeCursor(cursor, scope);
+        Timestamp cursorReconciledAt = cursorPos == null
+                ? null
+                : Timestamp.from(Instant.parse(String.valueOf(cursorPos.get("reconciledAt"))));
+        UUID cursorId = cursorPos == null ? null : UUID.fromString(String.valueOf(cursorPos.get("id")));
+        final String effectiveStatus = normalizedStatus;
+
+        return rlsExecutor.executeInTenantTransaction(ctx, () -> {
+            List<BankReconciliationView> rows = jdbcTemplate.query(
+                    """
+                    SELECT
+                        brg.id, brg.tenant_id, brg.company_id, brg.branch_id,
+                        bt_item.bank_transaction_id,
+                        COALESCE(pm.payable_id, rc.receivable_id) AS financial_record_id,
+                        COALESCE(fin_item.payment_id, fin_item.receipt_id) AS settlement_id,
+                        COALESCE(pm.cash_amount, rc.cash_amount, ABS(bt.amount)) AS matched_amount,
+                        CASE WHEN brr.id IS NOT NULL THEN 'UNDONE' ELSE 'MATCHED' END AS status,
+                        brg.note AS notes,
+                        brg.created_by_id AS matched_by_user_id,
+                        brg.reconciled_at AS matched_at,
+                        brr.occurred_at AS undone_at,
+                        brr.reason AS undo_reason
+                      FROM bank_reconciliation_groups brg
+                      LEFT JOIN bank_reconciliation_reversals brr
+                        ON brr.tenant_id = brg.tenant_id
+                       AND brr.company_id = brg.company_id
+                       AND brr.group_id = brg.id
+                      LEFT JOIN LATERAL (
+                          SELECT bri.bank_transaction_id
+                            FROM bank_reconciliation_items bri
+                           WHERE bri.tenant_id = brg.tenant_id
+                             AND bri.company_id = brg.company_id
+                             AND bri.group_id = brg.id
+                             AND bri.participant_kind = 'BANK_TRANSACTION'
+                           ORDER BY bri.created_at ASC, bri.id ASC
+                           LIMIT 1
+                      ) bt_item ON TRUE
+                      LEFT JOIN bank_transactions bt
+                        ON bt.tenant_id = brg.tenant_id
+                       AND bt.company_id = brg.company_id
+                       AND bt.id = bt_item.bank_transaction_id
+                      LEFT JOIN LATERAL (
+                          SELECT bri.participant_kind, bri.payment_id, bri.receipt_id
+                            FROM bank_reconciliation_items bri
+                           WHERE bri.tenant_id = brg.tenant_id
+                             AND bri.company_id = brg.company_id
+                             AND bri.group_id = brg.id
+                             AND bri.participant_kind IN ('PAYMENT', 'RECEIPT')
+                           ORDER BY bri.created_at ASC, bri.id ASC
+                           LIMIT 1
+                      ) fin_item ON TRUE
+                      LEFT JOIN payments pm
+                        ON pm.tenant_id = brg.tenant_id
+                       AND pm.company_id = brg.company_id
+                       AND pm.id = fin_item.payment_id
+                      LEFT JOIN receipts rc
+                        ON rc.tenant_id = brg.tenant_id
+                       AND rc.company_id = brg.company_id
+                       AND rc.id = fin_item.receipt_id
+                     WHERE brg.tenant_id = ?
+                       AND brg.company_id = ?
+                       AND (?::uuid IS NULL OR brg.branch_id = ?::uuid)
+                       AND (?::uuid IS NULL OR brg.financial_account_id = ?::uuid)
+                       AND (?::text IS NULL
+                            OR (?::text = 'ACTIVE' AND brr.id IS NULL)
+                            OR (?::text = 'REVERSED' AND brr.id IS NOT NULL))
+                       AND (?::timestamptz IS NULL OR (brg.reconciled_at, brg.id) < (?::timestamptz, ?::uuid))
+                     ORDER BY brg.reconciled_at DESC, brg.id DESC
+                     LIMIT ?
+                    """,
+                    (rs, rowNum) -> new BankReconciliationView(
+                            rs.getObject("id", UUID.class),
+                            rs.getObject("tenant_id", UUID.class),
+                            rs.getObject("company_id", UUID.class),
+                            rs.getObject("branch_id", UUID.class),
+                            rs.getObject("bank_transaction_id", UUID.class),
+                            rs.getObject("financial_record_id", UUID.class),
+                            rs.getObject("settlement_id", UUID.class),
+                            Money.ofBigDecimal(rs.getBigDecimal("matched_amount")),
+                            rs.getString("status"),
+                            rs.getString("notes"),
+                            rs.getObject("matched_by_user_id", UUID.class),
+                            rs.getTimestamp("matched_at").toInstant(),
+                            rs.getTimestamp("undone_at") != null ? rs.getTimestamp("undone_at").toInstant() : null,
+                            rs.getString("undo_reason")
+                    ),
+                    ctx.tenantId(),
+                    ctx.activeCompanyId(),
+                    ctx.activeBranchId(),
+                    ctx.activeBranchId(),
+                    bankAccountId,
+                    bankAccountId,
+                    effectiveStatus,
+                    effectiveStatus,
+                    effectiveStatus,
+                    cursorReconciledAt,
+                    cursorReconciledAt,
+                    cursorId,
+                    limit + 1
+            );
+
+            boolean hasNext = rows.size() > limit;
+            List<BankReconciliationView> items = hasNext ? rows.subList(0, limit) : rows;
+            String nextCursor = null;
+            if (hasNext && !items.isEmpty()) {
+                BankReconciliationView last = items.getLast();
+                nextCursor = BoundCursorCodec.encodeCursor(scope, Map.of(
+                        "reconciledAt", last.matchedAt().toString(),
+                        "id", last.id().toString()
+                ));
+            }
+            return new CursorPageResponse<>(items, new PageInfo(limit, hasNext, nextCursor));
+        });
+    }
+
     public IdempotentResult<BankReconciliationView> matchReconciliation(
             String idempotencyKey,
             MatchReconciliationRequest request
@@ -680,6 +961,11 @@ public class BankReconciliationService {
                         request,
                         BankReconciliationView.class,
                         () -> {
+                            jdbcTemplate.queryForObject(
+                                    "SELECT pg_advisory_xact_lock(hashtextextended(?, 0))",
+                                    Object.class,
+                                    "bank_tx:" + ctx.tenantId() + ":" + request.bankTransactionId()
+                            );
                             List<LockedBankTx> txRows = jdbcTemplate.query(
                                     """
                                     SELECT
@@ -712,7 +998,6 @@ public class BankReconciliationService {
                                         END AS reconciliation_status
                                       FROM bank_transactions bt
                                      WHERE bt.id = ? AND bt.tenant_id = ? AND bt.company_id = ?
-                                     FOR UPDATE
                                     """,
                                     (rs, rowNum) -> new LockedBankTx(
                                             rs.getObject("id", UUID.class),
@@ -783,6 +1068,27 @@ public class BankReconciliationService {
                                     ctx.userId()
                             );
 
+                            if (accountingAutoPostingService != null) {
+                                accountingAutoPostingService.onSettlementCreated(
+                                        ctx,
+                                        settlementId,
+                                        participantKind,
+                                        finRec.id(),
+                                        finRec.recordType(),
+                                        finRec.branchId(),
+                                        finRec.categoryId(),
+                                        finRec.costCenterId(),
+                                        bankTx.financialAccountId(),
+                                        bankTx.amount(),
+                                        Money.ZERO,
+                                        Money.ZERO,
+                                        Money.ZERO,
+                                        bankTx.amount(),
+                                        occurredAt,
+                                        finRec.description()
+                                );
+                            }
+
                             // 2. Insere grupo de conciliação imutável (bank_reconciliation_groups)
                             jdbcTemplate.update(
                                     """
@@ -804,34 +1110,41 @@ public class BankReconciliationService {
                             );
 
                             // 3. Insere os 2 participantes (BANK_TRANSACTION + PAYMENT/RECEIPT) em bank_reconciliation_items
-                            jdbcTemplate.update(
-                                    """
-                                    INSERT INTO bank_reconciliation_items (
-                                        id, tenant_id, company_id, group_id,
-                                        participant_kind, bank_transaction_id
-                                    ) VALUES (?, ?, ?, ?, 'BANK_TRANSACTION'::reconciliation_participant_kind, ?)
-                                    """,
-                                    UUID.randomUUID(),
-                                    ctx.tenantId(),
-                                    ctx.activeCompanyId(),
-                                    groupId,
-                                    bankTx.id()
-                            );
+                            try {
+                                jdbcTemplate.update(
+                                        """
+                                        INSERT INTO bank_reconciliation_items (
+                                            id, tenant_id, company_id, group_id,
+                                            participant_kind, bank_transaction_id
+                                        ) VALUES (?, ?, ?, ?, 'BANK_TRANSACTION'::reconciliation_participant_kind, ?)
+                                        """,
+                                        UUID.randomUUID(),
+                                        ctx.tenantId(),
+                                        ctx.activeCompanyId(),
+                                        groupId,
+                                        bankTx.id()
+                                );
 
-                            jdbcTemplate.update(
-                                    """
-                                    INSERT INTO bank_reconciliation_items (
-                                        id, tenant_id, company_id, group_id,
-                                        participant_kind, %s
-                                    ) VALUES (?, ?, ?, ?, ?::reconciliation_participant_kind, ?)
-                                    """.formatted(itemParticipantCol),
-                                    UUID.randomUUID(),
-                                    ctx.tenantId(),
-                                    ctx.activeCompanyId(),
-                                    groupId,
-                                    participantKind,
-                                    settlementId
-                            );
+                                jdbcTemplate.update(
+                                        """
+                                        INSERT INTO bank_reconciliation_items (
+                                            id, tenant_id, company_id, group_id,
+                                            participant_kind, %s
+                                        ) VALUES (?, ?, ?, ?, ?::reconciliation_participant_kind, ?)
+                                        """.formatted(itemParticipantCol),
+                                        UUID.randomUUID(),
+                                        ctx.tenantId(),
+                                        ctx.activeCompanyId(),
+                                        groupId,
+                                        participantKind,
+                                        settlementId
+                                );
+                            } catch (DuplicateKeyException ex) {
+                                throw new ResourceConflictException(
+                                        "BANK_TRANSACTION_ALREADY_RECONCILED",
+                                        "Transação bancária já conciliada."
+                                );
+                            }
 
                             BankReconciliationView created = new BankReconciliationView(
                                     groupId,
@@ -850,6 +1163,9 @@ public class BankReconciliationService {
                                     null
                             );
 
+                            if (metrics != null) {
+                                metrics.recordReconciliationMatch("matched");
+                            }
                             auditTrailService.recordAuditLog(
                                     "reconciliation.matched",
                                     "BankReconciliationGroup",
@@ -1022,6 +1338,16 @@ public class BankReconciliationService {
                                         Timestamp.from(reversalInstant),
                                         ctx.userId()
                                 );
+
+                                if (accountingAutoPostingService != null) {
+                                    accountingAutoPostingService.reverseBySourceIfPosted(
+                                            ctx,
+                                            loaded.settlementKind(),
+                                            loaded.settlementId(),
+                                            reversalInstant.atZone(MANAUS_ZONE).toLocalDate(),
+                                            reason
+                                    );
+                                }
                             }
 
                             BankReconciliationView before = new BankReconciliationView(
@@ -1058,6 +1384,9 @@ public class BankReconciliationService {
                                     reason
                             );
 
+                            if (metrics != null) {
+                                metrics.recordReconciliationMatch("undone");
+                            }
                             auditTrailService.recordAuditLog(
                                     "reconciliation.undone",
                                     "BankReconciliationReversal",
@@ -1079,7 +1408,7 @@ public class BankReconciliationService {
         List<LockedFinancialRecord> payableRows = jdbcTemplate.query(
                 """
                 SELECT
-                    id, branch_id, 'PAYABLE'::text AS record_type,
+                    id, branch_id, category_id, cost_center_id, description, 'PAYABLE'::text AS record_type,
                     CASE
                         WHEN deleted_at IS NOT NULL THEN 'CANCELLED'
                         WHEN status = 'PARTIAL' THEN 'PARTIALLY_SETTLED'
@@ -1094,6 +1423,9 @@ public class BankReconciliationService {
                 (rs, rowNum) -> new LockedFinancialRecord(
                         rs.getObject("id", UUID.class),
                         rs.getObject("branch_id", UUID.class),
+                        rs.getObject("category_id", UUID.class),
+                        rs.getObject("cost_center_id", UUID.class),
+                        rs.getString("description"),
                         rs.getString("record_type"),
                         rs.getString("status"),
                         Money.ofBigDecimal(rs.getBigDecimal("settled_amount")),
@@ -1108,7 +1440,7 @@ public class BankReconciliationService {
         List<LockedFinancialRecord> receivableRows = jdbcTemplate.query(
                 """
                 SELECT
-                    id, branch_id, 'RECEIVABLE'::text AS record_type,
+                    id, branch_id, category_id, cost_center_id, description, 'RECEIVABLE'::text AS record_type,
                     CASE
                         WHEN deleted_at IS NOT NULL THEN 'CANCELLED'
                         WHEN status = 'PARTIAL' THEN 'PARTIALLY_SETTLED'
@@ -1123,6 +1455,9 @@ public class BankReconciliationService {
                 (rs, rowNum) -> new LockedFinancialRecord(
                         rs.getObject("id", UUID.class),
                         rs.getObject("branch_id", UUID.class),
+                        rs.getObject("category_id", UUID.class),
+                        rs.getObject("cost_center_id", UUID.class),
+                        rs.getString("description"),
                         rs.getString("record_type"),
                         rs.getString("status"),
                         Money.ofBigDecimal(rs.getBigDecimal("settled_amount")),
@@ -1240,6 +1575,9 @@ public class BankReconciliationService {
     private record LockedFinancialRecord(
             UUID id,
             UUID branchId,
+            UUID categoryId,
+            UUID costCenterId,
+            String description,
             String recordType,
             String status,
             Money settledAmount,

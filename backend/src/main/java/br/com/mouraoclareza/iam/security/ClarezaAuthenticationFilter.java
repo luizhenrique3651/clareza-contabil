@@ -6,6 +6,8 @@ import br.com.mouraoclareza.iam.domain.AccessRow;
 import br.com.mouraoclareza.iam.domain.IdentitySummary;
 import br.com.mouraoclareza.shared.domain.DomainIds;
 import br.com.mouraoclareza.shared.exception.ClarezaException;
+import br.com.mouraoclareza.shared.observability.ClarezaMetrics;
+import br.com.mouraoclareza.shared.observability.RequestCorrelationFilter;
 import br.com.mouraoclareza.shared.security.AuthenticatedTenantContext;
 import br.com.mouraoclareza.shared.security.TenantContextHolder;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -14,6 +16,8 @@ import jakarta.servlet.ServletException;
 import jakarta.servlet.http.Cookie;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import org.slf4j.MDC;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -21,6 +25,7 @@ import org.springframework.security.authentication.UsernamePasswordAuthenticatio
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 import java.io.IOException;
@@ -32,6 +37,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -52,26 +58,40 @@ public class ClarezaAuthenticationFilter extends OncePerRequestFilter {
 
     private final IdentityAccessDirectoryService directoryService;
     private final JdbcTemplate jdbcTemplate;
+    private final TransactionTemplate transactionTemplate;
     private final ObjectMapper objectMapper;
     private final boolean allowHeaderIdentityFallback;
+    private final ClarezaMetrics metrics;
 
+    @Autowired
     public ClarezaAuthenticationFilter(
             IdentityAccessDirectoryService directoryService,
             JdbcTemplate jdbcTemplate,
+            TransactionTemplate transactionTemplate,
             ObjectMapper objectMapper,
+            ClarezaMetrics metrics,
             @Value("${clareza.security.allow-test-email-header:false}") boolean allowTestEmailHeader,
             @Value("${clareza.security.allow-header-identity-fallback:false}") boolean allowHeaderFallback
     ) {
         this.directoryService = directoryService;
         this.jdbcTemplate = jdbcTemplate;
+        this.transactionTemplate = transactionTemplate;
         this.objectMapper = objectMapper;
+        this.metrics = metrics;
         this.allowHeaderIdentityFallback = allowTestEmailHeader || allowHeaderFallback;
     }
+
+    private static final Set<String> PUBLIC_ACTUATOR_EXACT_PATHS = Set.of(
+            "/actuator/health",
+            "/actuator/health/liveness",
+            "/actuator/health/readiness",
+            "/actuator/info"
+    );
 
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
         String path = request.getRequestURI();
-        return path.startsWith("/actuator/health") || path.startsWith("/actuator/info");
+        return path != null && PUBLIC_ACTUATOR_EXACT_PATHS.contains(path);
     }
 
     @Override
@@ -112,6 +132,13 @@ public class ClarezaAuthenticationFilter extends OncePerRequestFilter {
                 );
                 SecurityContextHolder.getContext().setAuthentication(auth);
 
+                MDC.put("tenantId", tenantContext.tenantId().toString());
+                MDC.put("companyId", tenantContext.activeCompanyId().toString());
+                MDC.put("userId", tenantContext.userId().toString());
+                if (tenantContext.activeBranchId() != null) {
+                    MDC.put("branchId", tenantContext.activeBranchId().toString());
+                }
+
                 TenantContextHolder.runWithContext(tenantContext, () -> {
                     try {
                         filterChain.doFilter(request, response);
@@ -131,6 +158,9 @@ public class ClarezaAuthenticationFilter extends OncePerRequestFilter {
                 throw servletEx;
             }
             if (ex instanceof ClarezaException clarezaEx) {
+                if (metrics != null) {
+                    metrics.recordAuthFailure("invalid_context");
+                }
                 writeProblemResponse(request, response, clarezaEx);
                 return;
             }
@@ -145,11 +175,7 @@ public class ClarezaAuthenticationFilter extends OncePerRequestFilter {
         String sessionToken = extractSessionToken(request);
         if (sessionToken != null && !sessionToken.isBlank()) {
             String tokenHash = sha256Hex(sessionToken.trim());
-            List<String> emails = jdbcTemplate.query(
-                    "SELECT email FROM app.resolve_session_token(?)",
-                    (rs, rowNum) -> rs.getString("email"),
-                    tokenHash
-            );
+            List<String> emails = resolveSessionEmailsUnderClarityApp(tokenHash);
             if (!emails.isEmpty()) {
                 return emails.getFirst();
             }
@@ -166,6 +192,25 @@ public class ClarezaAuthenticationFilter extends OncePerRequestFilter {
         }
 
         return null;
+    }
+
+    private List<String> resolveSessionEmailsUnderClarityApp(String tokenHash) {
+        if (transactionTemplate != null) {
+            List<String> resolved = transactionTemplate.execute(status -> {
+                jdbcTemplate.execute("SET LOCAL ROLE clarity_app");
+                return jdbcTemplate.query(
+                        "SELECT email FROM app.resolve_session_token(?)",
+                        (rs, rowNum) -> rs.getString("email"),
+                        tokenHash
+                );
+            });
+            return resolved == null ? List.of() : resolved;
+        }
+        return jdbcTemplate.query(
+                "SELECT email FROM app.resolve_session_token(?)",
+                (rs, rowNum) -> rs.getString("email"),
+                tokenHash
+        );
     }
 
     private String extractSessionToken(HttpServletRequest request) {
@@ -192,8 +237,7 @@ public class ClarezaAuthenticationFilter extends OncePerRequestFilter {
     }
 
     private String resolveRequestId(HttpServletRequest request) {
-        String header = request.getHeader("X-Request-Id");
-        return (header != null && !header.isBlank()) ? header.trim() : UUID.randomUUID().toString();
+        return RequestCorrelationFilter.resolveSanitizedRequestId(request);
     }
 
     private void writeProblemResponse(

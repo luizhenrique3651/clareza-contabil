@@ -239,7 +239,7 @@ public class FinancialCatalogService {
             List<FinancialCategoryView> rows = jdbcTemplate.query(
                     """
                     SELECT id, tenant_id, company_id, branch_id, code, name,
-                           direction::text AS direction, is_active, created_at
+                           direction::text AS direction, accounting_account_id, is_active, created_at
                       FROM financial_categories
                      WHERE tenant_id = ?
                        AND company_id = ?
@@ -264,6 +264,7 @@ public class FinancialCatalogService {
                                 rs.getString("name"),
                                 kind,
                                 direction,
+                                rs.getObject("accounting_account_id", UUID.class),
                                 rs.getBoolean("is_active") ? "ACTIVE" : "INACTIVE",
                                 rs.getTimestamp("created_at").toInstant()
                         );
@@ -311,6 +312,7 @@ public class FinancialCatalogService {
                         request,
                         FinancialCategoryView.class,
                         () -> {
+                            validateOptionalPostingAccount(ctx, request.accountingAccountId());
                             UUID id = UUID.randomUUID();
                             Instant now = Instant.now();
                             try {
@@ -318,8 +320,8 @@ public class FinancialCatalogService {
                                         """
                                         INSERT INTO financial_categories (
                                             id, tenant_id, company_id, branch_id, code, name,
-                                            direction, is_active, created_by_id
-                                        ) VALUES (?, ?, ?, ?, ?, ?, ?::financial_direction, true, ?)
+                                            direction, accounting_account_id, is_active, created_by_id
+                                        ) VALUES (?, ?, ?, ?, ?, ?, ?::financial_direction, ?, true, ?)
                                         """,
                                         id,
                                         ctx.tenantId(),
@@ -328,6 +330,7 @@ public class FinancialCatalogService {
                                         validated.code(),
                                         validated.name(),
                                         validated.dbDirection(),
+                                        request.accountingAccountId(),
                                         ctx.userId()
                                 );
                             } catch (DuplicateKeyException ex) {
@@ -346,6 +349,7 @@ public class FinancialCatalogService {
                                     validated.name(),
                                     validated.kind(),
                                     validated.dbDirection(),
+                                    request.accountingAccountId(),
                                     "ACTIVE",
                                     now
                             );
@@ -515,7 +519,7 @@ public class FinancialCatalogService {
             List<FinancialAccountView> rows = jdbcTemplate.query(
                     """
                     SELECT id, tenant_id, company_id, branch_id, code, name,
-                           type::text AS type, currency_code, is_active, created_at
+                           type::text AS type, currency_code, accounting_account_id, is_active, created_at
                       FROM financial_accounts
                      WHERE tenant_id = ?
                        AND company_id = ?
@@ -535,6 +539,7 @@ public class FinancialCatalogService {
                             rs.getString("name"),
                             rs.getString("type"),
                             rs.getString("currency_code"),
+                            rs.getObject("accounting_account_id", UUID.class),
                             rs.getBoolean("is_active") ? "ACTIVE" : "INACTIVE",
                             rs.getTimestamp("created_at").toInstant()
                     ),
@@ -583,6 +588,7 @@ public class FinancialCatalogService {
                         request,
                         FinancialAccountView.class,
                         () -> {
+                            validateOptionalPostingAccount(ctx, request.accountingAccountId());
                             UUID id = UUID.randomUUID();
                             Instant now = Instant.now();
                             try {
@@ -590,8 +596,8 @@ public class FinancialCatalogService {
                                         """
                                         INSERT INTO financial_accounts (
                                             id, tenant_id, company_id, branch_id, code, name,
-                                            type, currency_code, is_active, created_by_id
-                                        ) VALUES (?, ?, ?, ?, ?, ?, ?::financial_account_type, ?, true, ?)
+                                            type, currency_code, accounting_account_id, is_active, created_by_id
+                                        ) VALUES (?, ?, ?, ?, ?, ?, ?::financial_account_type, ?, ?, true, ?)
                                         """,
                                         id,
                                         ctx.tenantId(),
@@ -601,6 +607,7 @@ public class FinancialCatalogService {
                                         validated.name(),
                                         validated.type(),
                                         validated.currencyCode(),
+                                        request.accountingAccountId(),
                                         ctx.userId()
                                 );
                             } catch (DuplicateKeyException ex) {
@@ -619,6 +626,7 @@ public class FinancialCatalogService {
                                     validated.name(),
                                     validated.type(),
                                     validated.currencyCode(),
+                                    request.accountingAccountId(),
                                     "ACTIVE",
                                     now
                             );
@@ -635,6 +643,52 @@ public class FinancialCatalogService {
                         }
                 )
         );
+    }
+
+    private void validateOptionalPostingAccount(AuthenticatedTenantContext ctx, UUID accountingAccountId) {
+        if (accountingAccountId == null) {
+            return;
+        }
+        record AccInfo(boolean isPosting, boolean isActive, Instant deletedAt) {}
+        List<AccInfo> rows = jdbcTemplate.query(
+                """
+                SELECT is_posting, is_active, deleted_at
+                  FROM accounts
+                 WHERE id = ? AND tenant_id = ? AND company_id = ?
+                """,
+                (rs, rowNum) -> new AccInfo(
+                        rs.getBoolean("is_posting"),
+                        rs.getBoolean("is_active"),
+                        rs.getTimestamp("deleted_at") != null ? rs.getTimestamp("deleted_at").toInstant() : null
+                ),
+                accountingAccountId,
+                ctx.tenantId(),
+                ctx.activeCompanyId()
+        );
+        if (rows.isEmpty() || rows.getFirst().deletedAt() != null) {
+            throw new br.com.mouraoclareza.shared.exception.ResourceNotFoundException(
+                    "ACCOUNT_NOT_FOUND",
+                    "Conta contábil informada não encontrada na empresa ativa."
+            );
+        }
+        if (!rows.getFirst().isActive()) {
+            throw new br.com.mouraoclareza.shared.exception.DomainValidationException(List.of(
+                    new br.com.mouraoclareza.shared.exception.ValidationErrorItem(
+                            "accountingAccountId",
+                            "INACTIVE_ACCOUNT",
+                            "Conta contábil deve estar ativa."
+                    )
+            ));
+        }
+        if (!rows.getFirst().isPosting()) {
+            throw new br.com.mouraoclareza.shared.exception.DomainValidationException(List.of(
+                    new br.com.mouraoclareza.shared.exception.ValidationErrorItem(
+                            "accountingAccountId",
+                            "NON_POSTING_ACCOUNT",
+                            "Conta contábil deve ser analítica (isPosting = true)."
+                    )
+            ));
+        }
     }
 
     private String normalizePartyKindFilter(String rawRole) {

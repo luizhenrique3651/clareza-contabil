@@ -1,5 +1,6 @@
 package br.com.mouraoclareza.financial.application;
 
+import br.com.mouraoclareza.accounting.application.AccountingAutoPostingService;
 import br.com.mouraoclareza.financial.domain.FinancialCatalogModels.CursorPageResponse;
 import br.com.mouraoclareza.financial.domain.FinancialCatalogModels.PageInfo;
 import br.com.mouraoclareza.financial.domain.FinancialRecordDomainPolicy;
@@ -20,6 +21,7 @@ import br.com.mouraoclareza.shared.exception.ValidationErrorItem;
 import br.com.mouraoclareza.shared.idempotency.IdempotencyExecutor;
 import br.com.mouraoclareza.shared.idempotency.IdempotencyExecutor.IdempotentResult;
 import br.com.mouraoclareza.shared.idempotency.IdempotencyExecutor.ResponseEnvelope;
+import br.com.mouraoclareza.shared.observability.ClarezaMetrics;
 import br.com.mouraoclareza.shared.pagination.BoundCursorCodec;
 import br.com.mouraoclareza.shared.pagination.BoundCursorCodec.CursorScope;
 import br.com.mouraoclareza.shared.security.AuthenticatedTenantContext;
@@ -62,6 +64,8 @@ public class FinancialRecordService {
     private final IdempotencyExecutor idempotencyExecutor;
     private final AuditTrailService auditTrailService;
     private final Clock clock;
+    private final AccountingAutoPostingService accountingAutoPostingService;
+    private final ClarezaMetrics metrics;
 
     @Autowired
     public FinancialRecordService(
@@ -70,13 +74,40 @@ public class FinancialRecordService {
             IdempotencyExecutor idempotencyExecutor,
             AuditTrailService auditTrailService,
             ObjectMapper objectMapper,
-            Clock clock
+            Clock clock,
+            AccountingAutoPostingService accountingAutoPostingService,
+            ClarezaMetrics metrics
     ) {
         this.jdbcTemplate = jdbcTemplate;
         this.rlsExecutor = rlsExecutor;
         this.idempotencyExecutor = idempotencyExecutor;
         this.auditTrailService = auditTrailService;
         this.clock = clock != null ? clock : Clock.systemUTC();
+        this.accountingAutoPostingService = accountingAutoPostingService;
+        this.metrics = metrics;
+    }
+
+    public FinancialRecordService(
+            JdbcTemplate jdbcTemplate,
+            RlsTransactionExecutor rlsExecutor,
+            IdempotencyExecutor idempotencyExecutor,
+            AuditTrailService auditTrailService,
+            ObjectMapper objectMapper,
+            Clock clock,
+            AccountingAutoPostingService accountingAutoPostingService
+    ) {
+        this(jdbcTemplate, rlsExecutor, idempotencyExecutor, auditTrailService, objectMapper, clock, accountingAutoPostingService, null);
+    }
+
+    public FinancialRecordService(
+            JdbcTemplate jdbcTemplate,
+            RlsTransactionExecutor rlsExecutor,
+            IdempotencyExecutor idempotencyExecutor,
+            AuditTrailService auditTrailService,
+            ObjectMapper objectMapper,
+            Clock clock
+    ) {
+        this(jdbcTemplate, rlsExecutor, idempotencyExecutor, auditTrailService, objectMapper, clock, null);
     }
 
     public FinancialRecordService(
@@ -86,7 +117,7 @@ public class FinancialRecordService {
             AuditTrailService auditTrailService,
             ObjectMapper objectMapper
     ) {
-        this(jdbcTemplate, rlsExecutor, idempotencyExecutor, auditTrailService, objectMapper, Clock.systemUTC());
+        this(jdbcTemplate, rlsExecutor, idempotencyExecutor, auditTrailService, objectMapper, Clock.systemUTC(), null);
     }
 
     public CursorPageResponse<FinancialRecordView> listRecords(
@@ -95,13 +126,24 @@ public class FinancialRecordService {
             String cursor,
             int rawLimit
     ) {
-        AuthenticatedTenantContext ctx = TenantContextHolder.requirePermission("financial.read");
+        AuthenticatedTenantContext ctx = TenantContextHolder.requireAnyFinancialRead();
+        boolean canReadPayables = ctx.canReadRecordType("PAYABLE");
+        boolean canReadReceivables = ctx.canReadRecordType("RECEIVABLE");
         int limit = clampLimit(rawLimit);
         Map<String, Object> filters = new LinkedHashMap<>();
         String normalizedType = null;
         if (typeFilter != null && !typeFilter.isBlank()) {
             normalizedType = typeFilter.trim().toUpperCase(Locale.ROOT);
+            if (VALID_RECORD_TYPES.contains(normalizedType)) {
+                TenantContextHolder.requireRecordReadPermission(normalizedType);
+            }
             filters.put("type", normalizedType);
+        } else if (canReadPayables && !canReadReceivables) {
+            normalizedType = "PAYABLE";
+            filters.put("authorizedType", "PAYABLE");
+        } else if (canReadReceivables && !canReadPayables) {
+            normalizedType = "RECEIVABLE";
+            filters.put("authorizedType", "RECEIVABLE");
         }
         String normalizedStatus = null;
         if (statusFilter != null && !statusFilter.isBlank()) {
@@ -292,17 +334,21 @@ public class FinancialRecordService {
     }
 
     public FinancialRecordView getRecordById(UUID recordId) {
-        AuthenticatedTenantContext ctx = TenantContextHolder.requirePermission("financial.read");
+        AuthenticatedTenantContext ctx = TenantContextHolder.requireAnyFinancialRead();
         LocalDate manausToday = FinancialRecordDomainPolicy.currentManausDate(clock);
 
-        return rlsExecutor.executeInTenantTransaction(ctx, () -> loadRecordByIdInternal(ctx, recordId, manausToday));
+        return rlsExecutor.executeInTenantTransaction(ctx, () -> {
+            FinancialRecordView record = loadRecordByIdInternal(ctx, recordId, manausToday);
+            TenantContextHolder.requireRecordReadPermission(record.recordType());
+            return record;
+        });
     }
 
     public IdempotentResult<FinancialRecordView> createRecord(
             String idempotencyKey,
             CreateFinancialRecordRequest request
     ) {
-        AuthenticatedTenantContext ctx = TenantContextHolder.requirePermission("financial.write");
+        AuthenticatedTenantContext ctx = TenantContextHolder.requireAnyFinancialWrite();
         UUID effectiveBranchId = request.branchId() != null ? request.branchId() : ctx.activeBranchId();
         TenantContextHolder.assertCompanyAndBranchAccess(ctx.activeCompanyId(), effectiveBranchId);
 
@@ -314,6 +360,8 @@ public class FinancialRecordService {
                     "INVALID_RECORD_TYPE",
                     "O tipo do título deve ser PAYABLE ou RECEIVABLE."
             ));
+        } else {
+            TenantContextHolder.requireRecordWritePermission(recordType);
         }
         String description = request.description() == null ? "" : request.description().trim();
         if (description.length() < 3 || description.length() > 500) {
@@ -418,6 +466,21 @@ public class FinancialRecordService {
                                     ctx.userId()
                             );
 
+                            if (accountingAutoPostingService != null) {
+                                accountingAutoPostingService.onFinancialRecordCreated(
+                                        ctx,
+                                        recordId,
+                                        recordType,
+                                        effectiveBranchId,
+                                        request.categoryId(),
+                                        request.costCenterId(),
+                                        issueDate,
+                                        request.dueDate(),
+                                        totalAmount,
+                                        description
+                                );
+                            }
+
                             FinancialRecordView created = loadRecordByIdInternal(ctx, recordId, manausToday);
                             auditTrailService.recordAuditLog(
                                     "financial.record.created",
@@ -438,7 +501,7 @@ public class FinancialRecordService {
             String idempotencyKey,
             CreateSettlementRequest request
     ) {
-        AuthenticatedTenantContext ctx = TenantContextHolder.requirePermission("financial.settle");
+        AuthenticatedTenantContext ctx = TenantContextHolder.requireAnyFinancialSettle();
         if (request.settlementDate() == null) {
             throw new DomainValidationException(List.of(
                     new ValidationErrorItem("settlementDate", "REQUIRED_DATE", "A data da baixa é obrigatória.")
@@ -487,6 +550,7 @@ public class FinancialRecordService {
                         FinancialRecordView.class,
                         () -> {
                             FinancialRecordView before = lockRecordForUpdate(ctx, recordId, manausToday);
+                            TenantContextHolder.requireRecordSettlePermission(before.recordType());
                             FinancialRecordDomainPolicy.calculateSettlement(
                                     before.persistedStatus(),
                                     before.principalAmount(),
@@ -539,6 +603,30 @@ public class FinancialRecordService {
                                     ctx.userId()
                             );
 
+                            if (accountingAutoPostingService != null) {
+                                accountingAutoPostingService.onSettlementCreated(
+                                        ctx,
+                                        settlementId,
+                                        isPayable ? "PAYMENT" : "RECEIPT",
+                                        recordId,
+                                        before.recordType(),
+                                        before.branchId(),
+                                        before.categoryId(),
+                                        before.costCenterId(),
+                                        financialAccountId,
+                                        principalAmount,
+                                        interestAmount,
+                                        fineAmount,
+                                        discountAmount,
+                                        cashAmount,
+                                        occurredAt,
+                                        before.description()
+                                );
+                            }
+
+                            if (metrics != null) {
+                                metrics.recordFinancialSettlement(before.recordType(), "settled");
+                            }
                             FinancialRecordView after = loadRecordByIdInternal(ctx, recordId, manausToday);
                             auditTrailService.recordAuditLog(
                                     "financial.record.settled",
@@ -560,7 +648,7 @@ public class FinancialRecordService {
             String idempotencyKey,
             ReverseSettlementRequest request
     ) {
-        AuthenticatedTenantContext ctx = TenantContextHolder.requirePermission("financial.settle");
+        AuthenticatedTenantContext ctx = TenantContextHolder.requireAnyFinancialSettle();
         String reason = request != null && request.reason() != null ? request.reason().trim() : "";
         if (reason.length() < 4 || reason.length() > 500) {
             throw new DomainValidationException(List.of(
@@ -581,6 +669,7 @@ public class FinancialRecordService {
                         FinancialRecordView.class,
                         () -> {
                             FinancialRecordView before = lockRecordForUpdate(ctx, recordId, manausToday);
+                            TenantContextHolder.requireRecordSettlePermission(before.recordType());
                             boolean isPayable = "PAYABLE".equals(before.recordType());
                             String eventTable = isPayable ? "payments" : "receipts";
                             String recordFkCol = isPayable ? "payable_id" : "receivable_id";
@@ -647,6 +736,19 @@ public class FinancialRecordService {
                                     ctx.userId()
                             );
 
+                            if (accountingAutoPostingService != null) {
+                                accountingAutoPostingService.reverseBySourceIfPosted(
+                                        ctx,
+                                        isPayable ? "PAYMENT" : "RECEIPT",
+                                        settlementId,
+                                        reversalInstant.atZone(java.time.ZoneId.of("America/Manaus")).toLocalDate(),
+                                        reason
+                                );
+                            }
+
+                            if (metrics != null) {
+                                metrics.recordFinancialSettlement(before.recordType(), "reversed");
+                            }
                             FinancialRecordView after = loadRecordByIdInternal(ctx, recordId, manausToday);
                             auditTrailService.recordAuditLog(
                                     "financial.record.settlement.reversed",
@@ -667,7 +769,7 @@ public class FinancialRecordService {
             String idempotencyKey,
             CancelFinancialRecordRequest request
     ) {
-        AuthenticatedTenantContext ctx = TenantContextHolder.requirePermission("financial.cancel");
+        AuthenticatedTenantContext ctx = TenantContextHolder.requireAnyFinancialCancel();
         String reason = request != null && request.reason() != null ? request.reason().trim() : "";
         if (reason.length() < 5 || reason.length() > 240) {
             throw new DomainValidationException(List.of(
@@ -688,6 +790,7 @@ public class FinancialRecordService {
                         FinancialRecordView.class,
                         () -> {
                             FinancialRecordView before = lockRecordForUpdate(ctx, recordId, manausToday);
+                            TenantContextHolder.requireRecordCancelPermission(before.recordType());
                             FinancialRecordDomainPolicy.assertCanCancel(before.persistedStatus(), before.settledAmount());
 
                             String targetTable = "PAYABLE".equals(before.recordType()) ? "payables" : "receivables";
@@ -707,6 +810,16 @@ public class FinancialRecordService {
                                     ctx.activeCompanyId()
                             );
 
+                            if (accountingAutoPostingService != null) {
+                                accountingAutoPostingService.reverseBySourceIfPosted(
+                                        ctx,
+                                        before.recordType(),
+                                        recordId,
+                                        manausToday,
+                                        reason
+                                );
+                            }
+
                             FinancialRecordView after = loadRecordByIdInternal(ctx, recordId, manausToday);
                             auditTrailService.recordAuditLog(
                                     "financial.record.cancelled",
@@ -723,7 +836,9 @@ public class FinancialRecordService {
     }
 
     public FinancialSummaryView getSummary() {
-        AuthenticatedTenantContext ctx = TenantContextHolder.requirePermission("financial.read");
+        AuthenticatedTenantContext ctx = TenantContextHolder.requireAnyFinancialRead();
+        boolean canReadPayables = ctx.canReadRecordType("PAYABLE");
+        boolean canReadReceivables = ctx.canReadRecordType("RECEIVABLE");
         LocalDate manausToday = FinancialRecordDomainPolicy.currentManausDate(clock);
         Date sqlManausToday = Date.valueOf(manausToday);
 
@@ -789,12 +904,24 @@ public class FinancialRecordService {
                             ), 0.0000) AS settled_receivables
                         """,
                         (rs, rowNum) -> {
-                            Money openPayables = Money.ofBigDecimal(rs.getBigDecimal("open_payables"));
-                            Money overduePayables = Money.ofBigDecimal(rs.getBigDecimal("overdue_payables"));
-                            Money settledPayables = Money.ofBigDecimal(rs.getBigDecimal("settled_payables"));
-                            Money openReceivables = Money.ofBigDecimal(rs.getBigDecimal("open_receivables"));
-                            Money overdueReceivables = Money.ofBigDecimal(rs.getBigDecimal("overdue_receivables"));
-                            Money settledReceivables = Money.ofBigDecimal(rs.getBigDecimal("settled_receivables"));
+                            Money openPayables = canReadPayables
+                                    ? Money.ofBigDecimal(rs.getBigDecimal("open_payables"))
+                                    : Money.ZERO;
+                            Money overduePayables = canReadPayables
+                                    ? Money.ofBigDecimal(rs.getBigDecimal("overdue_payables"))
+                                    : Money.ZERO;
+                            Money settledPayables = canReadPayables
+                                    ? Money.ofBigDecimal(rs.getBigDecimal("settled_payables"))
+                                    : Money.ZERO;
+                            Money openReceivables = canReadReceivables
+                                    ? Money.ofBigDecimal(rs.getBigDecimal("open_receivables"))
+                                    : Money.ZERO;
+                            Money overdueReceivables = canReadReceivables
+                                    ? Money.ofBigDecimal(rs.getBigDecimal("overdue_receivables"))
+                                    : Money.ZERO;
+                            Money settledReceivables = canReadReceivables
+                                    ? Money.ofBigDecimal(rs.getBigDecimal("settled_receivables"))
+                                    : Money.ZERO;
                             Money projectedNet = openReceivables.subtract(openPayables);
                             return new FinancialSummaryView(
                                     ctx.activeCompanyId(),
@@ -820,15 +947,26 @@ public class FinancialRecordService {
     }
 
     public CursorPageResponse<FinancialEventView> listEvents(UUID recordIdFilter, String cursor, int rawLimit) {
-        AuthenticatedTenantContext ctx = TenantContextHolder.requirePermission("financial.read");
+        AuthenticatedTenantContext ctx = TenantContextHolder.requireAnyFinancialRead();
+        boolean canReadPayables = ctx.canReadRecordType("PAYABLE");
+        boolean canReadReceivables = ctx.canReadRecordType("RECEIVABLE");
         int limit = clampLimit(rawLimit);
+        Map<String, Object> scopeFilters = new LinkedHashMap<>();
+        if (recordIdFilter != null) {
+            scopeFilters.put("financialRecordId", recordIdFilter.toString());
+        }
+        if (canReadPayables && !canReadReceivables) {
+            scopeFilters.put("authorizedType", "PAYABLE");
+        } else if (canReadReceivables && !canReadPayables) {
+            scopeFilters.put("authorizedType", "RECEIVABLE");
+        }
         CursorScope scope = new CursorScope(
                 "financial_events",
                 ctx.tenantId(),
                 ctx.activeCompanyId(),
                 ctx.activeBranchId(),
                 "occurred_at_desc,id_desc",
-                recordIdFilter != null ? Map.of("financialRecordId", recordIdFilter.toString()) : Map.of()
+                scopeFilters
         );
         Map<String, Object> cursorPos = BoundCursorCodec.decodeCursor(cursor, scope);
         Timestamp cursorOccurredAt = cursorPos == null
@@ -837,6 +975,21 @@ public class FinancialRecordService {
         UUID cursorId = cursorPos == null ? null : UUID.fromString(String.valueOf(cursorPos.get("id")));
 
         return rlsExecutor.executeInTenantTransaction(ctx, () -> {
+            if (recordIdFilter != null && (!canReadPayables || !canReadReceivables)) {
+                List<String> recordTypes = jdbcTemplate.query(
+                        """
+                        SELECT 'PAYABLE' AS record_type FROM payables WHERE tenant_id = ? AND company_id = ? AND id = ?
+                        UNION ALL
+                        SELECT 'RECEIVABLE' AS record_type FROM receivables WHERE tenant_id = ? AND company_id = ? AND id = ?
+                        """,
+                        (rs, rowNum) -> rs.getString("record_type"),
+                        ctx.tenantId(), ctx.activeCompanyId(), recordIdFilter,
+                        ctx.tenantId(), ctx.activeCompanyId(), recordIdFilter
+                );
+                for (String foundType : recordTypes) {
+                    TenantContextHolder.requireRecordReadPermission(foundType);
+                }
+            }
             List<FinancialEventView> rows = jdbcTemplate.query(
                     """
                     WITH unified_events AS (
@@ -906,6 +1059,10 @@ public class FinancialRecordService {
                        AND e.company_id = ?
                        AND (?::uuid IS NULL OR e.branch_id = ?::uuid)
                        AND (?::uuid IS NULL OR e.financial_record_id = ?::uuid)
+                       AND (
+                           (? AND e.event_type IN ('PAYMENT', 'PAYMENT_REVERSAL'))
+                           OR (? AND e.event_type IN ('RECEIPT', 'RECEIPT_REVERSAL'))
+                       )
                        AND (?::timestamptz IS NULL OR (e.occurred_at, e.id) < (?::timestamptz, ?::uuid))
                      ORDER BY e.occurred_at DESC, e.id DESC
                      LIMIT ?
@@ -940,6 +1097,8 @@ public class FinancialRecordService {
                     ctx.activeBranchId(),
                     recordIdFilter,
                     recordIdFilter,
+                    canReadPayables,
+                    canReadReceivables,
                     cursorOccurredAt,
                     cursorOccurredAt,
                     cursorId,

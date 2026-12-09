@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<configuration>
+    <springProperty scope="context" name="CLAREZA_LOG_FORMAT" source="clareza.logging.format" defaultValue="json"/>
+
+    <appender name="CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
+        <encoder class="ch.qos.logback.core.encoder.LayoutWrappingEncoder">
+            <layout class="br.com.mouraoclareza.shared.observability.ClarezaJsonLogLayout"/>
+        </encoder>
+    </appender>
+
+    <!-- Zero-PII: nunca logar bind parameters JDBC -->
+    <logger name="org.springframework.jdbc.core.StatementCreatorUtils" level="WARN"/>
+    <logger name="org.postgresql.jdbc" level="WARN"/>
+
+    <root level="INFO">
+        <appender-ref ref="CONSOLE"/>
+    </root>
+</configuration>

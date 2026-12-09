@@ -74,6 +74,109 @@ public final class TenantContextHolder {
         return context;
     }
 
+    public static AuthenticatedTenantContext requireCompanyScope() {
+        AuthenticatedTenantContext context = getRequiredContext();
+        if (!context.tenantWideAccess() && !context.allowedCompanyIds().contains(context.activeCompanyId())) {
+            throw new AuthorizationException(
+                    "FORBIDDEN",
+                    "Operação exige acesso em nível de empresa (COMPANY/TENANT)."
+            );
+        }
+        return context;
+    }
+
+    public static AuthenticatedTenantContext requireAnyFinancialRead() {
+        AuthenticatedTenantContext context = getRequiredContext();
+        if (!context.canReadAnyFinancialRecord()) {
+            throw new AuthorizationException(
+                    "FORBIDDEN",
+                    "Permissão insuficiente para consultar títulos financeiros."
+            );
+        }
+        return context;
+    }
+
+    public static AuthenticatedTenantContext requireAnyFinancialWrite() {
+        AuthenticatedTenantContext context = getRequiredContext();
+        if (!context.canWriteAnyFinancialRecord()) {
+            throw new AuthorizationException(
+                    "FORBIDDEN",
+                    "Permissão insuficiente para criar títulos financeiros."
+            );
+        }
+        return context;
+    }
+
+    public static AuthenticatedTenantContext requireAnyFinancialSettle() {
+        AuthenticatedTenantContext context = getRequiredContext();
+        if (!context.canSettleAnyFinancialRecord()) {
+            throw new AuthorizationException(
+                    "FORBIDDEN",
+                    "Permissão insuficiente para baixar ou estornar títulos financeiros."
+            );
+        }
+        return context;
+    }
+
+    public static AuthenticatedTenantContext requireAnyFinancialCancel() {
+        AuthenticatedTenantContext context = getRequiredContext();
+        if (!context.canCancelAnyFinancialRecord()) {
+            throw new AuthorizationException(
+                    "FORBIDDEN",
+                    "Permissão insuficiente para cancelar títulos financeiros."
+            );
+        }
+        return context;
+    }
+
+    public static AuthenticatedTenantContext requireRecordReadPermission(String recordType) {
+        AuthenticatedTenantContext context = getRequiredContext();
+        if (!context.canReadRecordType(recordType)) {
+            String required = "PAYABLE".equalsIgnoreCase(recordType) ? "payables.view" : "receivables.view";
+            throw new AuthorizationException(
+                    "FORBIDDEN",
+                    "Permissão insuficiente para consultar este tipo de título: " + required
+            );
+        }
+        return context;
+    }
+
+    public static AuthenticatedTenantContext requireRecordWritePermission(String recordType) {
+        AuthenticatedTenantContext context = getRequiredContext();
+        if (!context.canWriteRecordType(recordType)) {
+            String required = "PAYABLE".equalsIgnoreCase(recordType) ? "payables.manage" : "receivables.manage";
+            throw new AuthorizationException(
+                    "FORBIDDEN",
+                    "Permissão insuficiente para criar este tipo de título: " + required
+            );
+        }
+        return context;
+    }
+
+    public static AuthenticatedTenantContext requireRecordSettlePermission(String recordType) {
+        AuthenticatedTenantContext context = getRequiredContext();
+        if (!context.canSettleRecordType(recordType)) {
+            String required = "PAYABLE".equalsIgnoreCase(recordType) ? "payables.manage" : "receivables.manage";
+            throw new AuthorizationException(
+                    "FORBIDDEN",
+                    "Permissão insuficiente para baixar ou estornar este tipo de título: " + required
+            );
+        }
+        return context;
+    }
+
+    public static AuthenticatedTenantContext requireRecordCancelPermission(String recordType) {
+        AuthenticatedTenantContext context = getRequiredContext();
+        if (!context.canCancelRecordType(recordType)) {
+            String required = "PAYABLE".equalsIgnoreCase(recordType) ? "payables.manage" : "receivables.manage";
+            throw new AuthorizationException(
+                    "FORBIDDEN",
+                    "Permissão insuficiente para cancelar este tipo de título: " + required
+            );
+        }
+        return context;
+    }
+
     public static void assertCompanyAndBranchAccess(UUID companyId, UUID branchId) {
         AuthenticatedTenantContext context = getRequiredContext();
         requireCompanyId(companyId);
