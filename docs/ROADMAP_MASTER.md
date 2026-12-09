@@ -10,14 +10,14 @@ Este documento governa a ordem de execução das Sprints, Épicos e Tasks da ref
 
 | Iniciativa / Épico | Sprints | Tasks | Status | Gate de Transição |
 |---|---|---|---|---|
-| **INIT-01 / EPIC-01:** Fundação Monorepo, Specs & Flyway (`V1`–`V8`) | Sprint 0 | `CLZ-001`, `CLZ-002`, `CLZ-003` | `APROVADA` | `AUTO_ADVANCE: true` |
+| **INIT-01 / EPIC-01:** Fundação Monorepo, Specs & Flyway (`V1`–`V9`) | Sprint 0 | `CLZ-001`, `CLZ-002`, `CLZ-003` | `APROVADA` | `AUTO_ADVANCE: true` |
 | **INIT-01 / EPIC-02:** Shared Kernel (RLS, RBAC, Idempotência, Auditoria, Cursores) | Sprint 1 | `CLZ-004`, `CLZ-005`, `CLZ-006` + `FIX-01`, `FIX-02`, `FIX-07` | `APROVADA` | `AUTO_ADVANCE: true` |
 | **INIT-02 / EPIC-03:** IAM, Sessão Verificada (`user_sessions`) & Seletor de Contexto | Sprint 2 | `CLZ-007`, `CLZ-008`, `CLZ-009`, `CLZ-010` + `FIX-03` | `APROVADA` | `AUTO_ADVANCE: true` |
 | **INIT-02 / EPIC-04:** Núcleo Financeiro AP/AR (`payables`/`receivables`), Catálogos (`counterparties`/`financial_categories`/`cost_centers`/`financial_accounts`), Baixas (`payments`/`receipts`) & Eventos (`V1`–`V6`) | Sprints 3–4 | `CLZ-011`, `CLZ-012`, `CLZ-013`, `CLZ-014` + `FIX-04`, `FIX-05`, `FIX-06` | `APROVADA` | `AUTO_ADVANCE: true` |
 | **INIT-02 / EPIC-05:** Importação Bancária OFX/CSV (`bank_imports`/`bank_transactions`) & Conciliação (`bank_reconciliation_groups`/`items`/`reversals` — `V7`) | Sprints 5–6 | `CLZ-015`, `CLZ-016`, `CLZ-017` | `APROVADA` | `AUTO_ADVANCE: true` |
-| **INIT-03 / EPIC-06:** Frontend React 19 Completo (Design System, Workspace Financeiro & Conciliação) | Sprint 7 | `CLZ-018`, `CLZ-019` | `ATIVA` | `AUTO_ADVANCE: true` |
-| **INIT-04 / EPIC-07:** Motor Contábil de Partidas Dobradas (Fase 4 — Diário (`journal_entries`/`journal_lines`), Razão, Balancete, DRE) | Sprints 8–10 | `CLZ-020`, `CLZ-021`, `CLZ-022` | `PENDENTE` | `AUTO_ADVANCE: true` |
-| **INIT-04 / EPIC-08:** Hardening, Observabilidade, Cutover & Descomissionamento do Legado | Sprints 11–12 | `CLZ-023`, `CLZ-024`, `CLZ-025` | `PENDENTE` | Requer validação final |
+| **INIT-03 / EPIC-06:** Frontend React 19 Completo (Design System, Workspace Financeiro & Conciliação + Hardening AP/AR & `V9`) | Sprint 7 | `CLZ-018`, `CLZ-019` | `APROVADA` | `AUTO_ADVANCE: true` |
+| **INIT-04 / EPIC-07:** Motor Contábil de Partidas Dobradas (Fase 4 — Diário (`journal_entries`/`journal_entry_lines`), Plano de Contas (`accounts`), Períodos (`accounting_periods`), Integração Automática (`V11`), Razão, Balancete, DRE) | Sprints 8–10 | `CLZ-020`, `CLZ-021`, `CLZ-022` | `APROVADA` | `AUTO_ADVANCE: true` |
+| **INIT-04 / EPIC-08:** Hardening, Observabilidade, Cutover & Descomissionamento do Legado (`ADR-008`) | Sprints 11–12 | `CLZ-023`, `CLZ-024`, `CLZ-025` | `ATIVA` | Requer validação final |
 
 ---
 
@@ -40,21 +40,21 @@ Este documento governa a ordem de execução das Sprints, Épicos e Tasks da ref
 - [x] **`CLZ-015`** — Parsers determinísticos de extratos bancários OFX 1.x/2.x e CSV (`BankStatementParser`) com `content_hash` e `fingerprint` SHA-256 (`BankMovementHashCalculator`)
 - [x] **`CLZ-016`** — Gestão de Contas Bancárias (`financial_accounts`), Importação Idempotente (`bank_imports` + `bank_transactions` em `V7`) e Listagem Keyset de Movimentos
 - [x] **`CLZ-017`** — Motor de Sugestão Determinística (score 0–100), Pareamento Atômico `1:1` (`bank_reconciliation_groups` + `bank_reconciliation_items`) e Reversão Append-Only (`bank_reconciliation_reversals`)
-- [ ] **`CLZ-018` (TASK ATUAL)** — Workspace Financeiro Completo em React 19 (Listagem AP/AR, Criação, Baixa, Estorno, Cancelamento e Timeline de Eventos)
-- [ ] **`CLZ-019`** — Workspace de Conciliação Bancária em React 19 (Contas, Upload OFX/CSV, Sugestões e Pareamento)
-- [ ] **`CLZ-020`** — Motor Contábil de Partidas Dobradas (`accounts`, `journal_entries`, `journal_lines` de `V1__init.sql` + `V9` para períodos fiscais e triggers de balanceamento)
-- [ ] **`CLZ-021`** — Integração de Eventos Financeiros/Conciliação com Lançamentos Contábeis e Estornos (`reverses_entry_id`)
-- [ ] **`CLZ-022`** — Relatórios Contábeis (Diário, Razão, Balancete de Verificação e DRE) no Backend e Frontend
-- [ ] **`CLZ-023`** — Observabilidade OpenTelemetry, Métricas Micrometer e Health Checks Profundos
-- [ ] **`CLZ-024`** — Bateria de Testes de Segurança, Isolamento Multi-Tenant e Carga
-- [ ] **`CLZ-025`** — Cutover Final e Arquivamento Definitivo do Legado
+- [x] **`CLZ-018`** — Workspace Financeiro Completo em React 19 (Listagem AP/AR, Criação, Baixa, Estorno, Cancelamento, Timeline de Eventos + Hardening AP/AR estrito, `RolePermissionsCatalog` fail-closed e `V9__harden_user_sessions_privileges.sql`)
+- [x] **`CLZ-019`** — Workspace de Conciliação Bancária em React 19 (Contas, Upload OFX/CSV, Leituras keyset `GET /bank-statement-imports` e `GET /reconciliations`, `activeReconciliationId`, Sugestões, Pareamento e Reversão)
+- [x] **`CLZ-020`** — Motor Contábil de Partidas Dobradas (`V10__accounting_periods_and_controls.sql` sobre `journal_entries`/`journal_entry_lines` de `V1`, `accounts`, `accounting_periods`, advisory lock de período, `requireCompanyScope()`, `33/33` Maven/Testcontainers + `24/24` Vitest — `ADR-004`)
+- [x] **`CLZ-021`** — Integração de Eventos Financeiros/Conciliação com Lançamentos Contábeis e Estornos (`V11__accounting_posting_rules.sql`, `GET/PUT /accounting/posting-settings`, `source_type`/`source_id`, `reverses_entry_id`, `37/37` Maven/Testcontainers — `ADR-004 §4`)
+- [x] **`CLZ-022`** — Relatórios Contábeis Derivados em SQL (Balancete de Verificação, Razão Analítico keyset e DRE com drill-down sobre `POSTED`/`REVERSED`) no Backend e Frontend (`37/37` Maven + `28/28` Vitest)
+- [x] **`CLZ-023`** — Observabilidade Estruturada JSON sem PII (`RequestCorrelationFilter.REQUEST_ID_ATTR`, `MDC`), Métricas Micrometer de baixa cardinalidade e Health Checks Profundos (`PostgreSqlRlsReadinessHealthIndicator`, `show-details: never`, `hasAuthority("audit.read")` — `40/40` Maven + `30/30` Vitest — `ADR-008 §2`)
+- [x] **`CLZ-024`** — Hardening HTTP (`CSP`, `HSTS`, CORS estrito, `SecurityConfigurationGuard`, Rate Limiting em 2 estágios `429 RATE_LIMIT_EXCEEDED`) e Bateria Final de Testes de Segurança, Multi-Tenant e Concorrência (`40/40` Maven/Testcontainers `V1`–`V11`, `0` skipped + `30/30` Vitest em 9 arquivos — `ADR-008 §3`)
+- [ ] **`CLZ-025` (ÚNICA TASK RESTANTE — aguarda validação final humana)** — Cutover Final e Arquivamento/Descomissionamento Definitivo do Legado ([`CHECKLIST_CUTOVER_CLZ025.md`](./CHECKLIST_CUTOVER_CLZ025.md) / `ADR-008 §4`)
 
 ---
 
 ## Regras Arquiteturais de Ouro para as Próximas Tasks (`CLZ-018` a `CLZ-025`)
 
-1. **Alinhamento 100% com o Schema SQL de `V1` a `V8`:**
-   - **Proibido inventar tabelas paralelas.** Para o Motor Contábil (`EPIC-07`), reutilizar obrigatoriamente as tabelas já criadas em `V1__init.sql`: **`accounts`** (`code, name, account_type, normal_side, is_posting, is_active, parent_id`), **`journal_entries`** (`entry_number, entry_date, description, source_type, source_id, status::journal_entry_status, posted_at, reverses_entry_id, created_by_id`) e **`journal_lines`** (`journal_entry_id, line_number, account_id, branch_id, cost_center_id, description, debit_amount, credit_amount`).
+1. **Alinhamento 100% com o Schema SQL Real (`V1` a `V11`):**
+   - **Proibido inventar tabelas paralelas.** Todas as queries devem reutilizar exclusivamente o schema Flyway aplicado (`V1`–`V11`), incluindo `journal_entries` e `journal_entry_lines` (`V1`), `accounts` e `accounting_periods` (`V10`) e `accounting_posting_settings` + `accounting_account_id` (`V11`), conforme [`ADR-004`](../specs/adr/ADR-004-accounting-engine-double-entry.md).
 2. **Projeções Governadas por Eventos Append-Only:**
    - Respeitar sempre as triggers de guarda de projeção (`pg_trigger_depth()`) do PostgreSQL.
 3. **Paginação Keyset e Agregação no Banco:**

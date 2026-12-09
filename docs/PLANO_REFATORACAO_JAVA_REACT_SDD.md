@@ -757,12 +757,12 @@ Para que este plano seja executado com precisão determinística por você, pelo
 
 ##### SPRINT 9 — Plano de Contas, Períodos Contábeis, Partidas Dobradas e Lançamentos Automáticos
 
-###### `[CLZ-020]` Migration `V9__chart_of_accounts_and_accounting_periods.sql` e Motor de Partidas Dobradas (`JournalEntryService`)
+###### `[CLZ-020]` Migration `V10__accounting_periods_and_controls.sql` e Motor de Partidas Dobradas (`JournalEntryService`)
 - **Tipo:** Task Backend & Banco (Java + SQL) | **Prioridade:** P1 | **Story Points:** 8 | **Depende de:** `CLZ-018`
 - **Contexto no Código Atual:**
   - `journal_entries` e `journal_entry_lines` existem em [prisma/schema.prisma](file:///Users/luiz/Downloads/CLAREZA_CONTABIL_CODIGO_FONTE_HANDOFF%202/prisma/schema.prisma#L885-L940) e `0001_init`, já contando com trigger de validação de débito = crédito no post, mas não há tabela de Plano de Contas (`chart_of_accounts`) nem Períodos Contábeis (`accounting_periods`), e zero código de serviço.
 - **Especificação Técnica (SDD):**
-  1. Criar `V9__chart_of_accounts_and_accounting_periods.sql`:
+  1. Criar `V10__accounting_periods_and_controls.sql` (ver DDL fechada em `specs/adr/ADR-004-accounting-engine-double-entry.md`):
      - Tabela `chart_of_accounts` (`id`, `tenant_id`, `company_id`, `code`, `name`, `account_type` [`ASSET`, `LIABILITY`, `EQUITY`, `REVENUE`, `COST`, `EXPENSE`], `nature` [`DEBIT`, `CREDIT`], `is_analytical`, `parent_id`, `dre_group`) com RLS e FKs compostas.
      - Tabela `accounting_periods` (`id`, `tenant_id`, `company_id`, `year`, `month`, `status` [`OPEN`, `CLOSED`, `REOPENED`], `closed_at`, `closed_by_id`) com RLS e trigger que impede postar ou estornar `journal_entries` em período `CLOSED`.
   2. Implementar `JournalEntryService` e endpoints:
@@ -909,7 +909,7 @@ Para iniciarmos a execução da **Sprint 0 (`CLZ-001` e `CLZ-002`)** imediatamen
      - **Catálogos (`V5`, `V6`):** `counterparties`, `financial_categories`, `cost_centers`, `financial_accounts`.
      - **Títulos e Eventos Financeiros (`V1`, `V5`, `V6`):** `payables`, `receivables`, `payments`, `payment_reversals`, `receipts`, `receipt_reversals`.
      - **Importação e Conciliação Bancária (`V7`):** `bank_imports`, `bank_transactions`, `bank_reconciliation_groups`, `bank_reconciliation_items`, `bank_reconciliation_reversals`.
-     - **Contabilidade e Governança (`V1` — para `EPIC-07`):** `accounts`, `journal_entries`, `journal_lines`, `risks`, `action_plans`, `pending_items`, `glossary_terms`.
+     - **Contabilidade e Governança (`V1` + futura `V10` — para `EPIC-07`):** `journal_entries` e `journal_entry_lines` (já em `V1__init.sql`), `accounts` e `accounting_periods` (via `V10__accounting_periods_and_controls.sql`, ver `ADR-004`; proibido criar `journal_lines` ou `chart_of_accounts`), `risks`, `action_plans`, `pending_items`, `glossary_terms`.
 2. **Projeções Financeiras Governadas por Triggers (`V6` linhas 671–720):**
    - As triggers `payables_projection_guard` e `receivables_projection_guard` bloqueiam `UPDATE` direto em `amount`, `outstanding_amount`, `status` e `paid_at`/`received_at` quando `pg_trigger_depth() <= 1`.
    - Toda baixa ou estorno deve apenas inserir em `payments`, `payment_reversals`, `receipts` ou `receipt_reversals`, deixando as triggers `AFTER INSERT` (`payments_refresh_projection` / `receipts_refresh_projection`) atualizarem a projeção no PostgreSQL.

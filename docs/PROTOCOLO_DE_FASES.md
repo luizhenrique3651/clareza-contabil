@@ -23,15 +23,32 @@ Este documento define o protocolo de engenharia obrigatório para execução de 
 
 ## 2. Comandos Oficiais de Verificação
 
-### Backend (Java 21 + Maven)
+### Backend (Java 21 + Maven + Testcontainers PostgreSQL 16)
+
+**Linux (SDKMAN Java 21 — ambiente local padrão):**
+```bash
+JAVA_HOME="$HOME/.sdkman/candidates/java/current" mvn -f backend/pom.xml test
+```
+
+**macOS (Homebrew OpenJDK 21):**
 ```bash
 JAVA_HOME=/opt/homebrew/opt/openjdk /opt/homebrew/bin/mvn -f backend/pom.xml test
 ```
 
-### Frontend (React 19 + Vite 6 + TypeScript)
+### Frontend (React 19 + Vite 6 + TypeScript + Vitest)
 ```bash
 npm --prefix frontend run typecheck
+npm --prefix frontend run test
 npm --prefix frontend run build
+```
+
+### Validação de Contrato OpenAPI (`specs/openapi/clareza-api-v1.yaml`)
+```bash
+python3 -c "
+import yaml
+doc = yaml.safe_load(open('specs/openapi/clareza-api-v1.yaml'))
+print('OpenAPI', doc['openapi'], 'paths:', len(doc['paths']), 'schemas:', len(doc['components']['schemas']))
+"
 ```
 
 ---

@@ -16,6 +16,7 @@
 | **ADR-005** | [`ADR-005-monetary-precision-and-manaus-timezone.md`](../specs/adr/ADR-005-monetary-precision-and-manaus-timezone.md) | `shared.domain`, `financial`, `reconciliation`, `accounting` | Ao manipular valores monetários, datas de vencimento ou `OVERDUE` | Proibido `float`/`double`; usar sempre `Money` (`BigDecimal` escala 4, `NUMERIC(19,4)`) e fuso `America/Manaus`. |
 | **ADR-006** | [`ADR-006-idempotency-audit-and-bound-cursors.md`](../specs/adr/ADR-006-idempotency-audit-and-bound-cursors.md) | `shared`, controllers e services de negócio | Ao criar endpoints `POST` (mutações) ou `GET` paginados e erros HTTP | Exigir `IdempotencyExecutor`, gravar `AuditTrailService` (`integrity_hash`), paginar com `BoundCursorCodec` e erros RFC 9457. |
 | **ADR-007** | [`ADR-007-react19-frontend-and-context-safety.md`](../specs/adr/ADR-007-react19-frontend-and-context-safety.md) | `frontend` | Ao criar telas React, hooks de API ou alterar seletor de contexto | Zero-Trust no `localStorage` (`safeNavigationStorage`), `AbortController` contra *race conditions* e paleta Mourão Clareza. |
+| **ADR-008** | [`ADR-008-observability-hardening-and-cutover.md`](../specs/adr/ADR-008-observability-hardening-and-cutover.md) | `shared`, `iam`, `frontend`, operação | Ao implementar `EPIC-08` (`CLZ-023`, `CLZ-024`, `CLZ-025`) | Logs JSON sem PII (`MDC`), métricas Micrometer, probes seguras do Actuator, hardening HTTP/CORS/rate-limit e cutover controlado. |
 
 ---
 
@@ -27,4 +28,4 @@
 - **`CLZ-015` a `CLZ-017` (Importação OFX/CSV & Conciliação Bancária):** `ADR-001`, `ADR-002`, `ADR-005`, `ADR-006`
 - **`CLZ-018` a `CLZ-019` (Workspaces React Financeiro & Conciliação):** `ADR-005`, `ADR-006`, `ADR-007`
 - **`CLZ-020` a `CLZ-022` (Motor Contábil de Partidas Dobradas — Fase 4):** `ADR-001`, `ADR-002`, `ADR-004`, `ADR-005`, `ADR-006`
-- **`CLZ-023` a `CLZ-025` (Observabilidade, Hardening & Cutover):** Todos (`ADR-001` a `ADR-007`)
+- **`CLZ-023` a `CLZ-025` (Observabilidade, Hardening & Cutover):** Todos (`ADR-001` a `ADR-008`, com foco principal em `ADR-008`)

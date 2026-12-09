@@ -1,73 +1,186 @@
 openapi: 3.1.0
 info:
   title: Mourão Clareza Contábil e Financeira API
-  version: 1.0.0
+  version: 1.1.0
   description: >
     Contrato formal Spec-Driven Development (SDD) da API v1 do Mourão Clareza Contábil e Financeira.
-    Todas as operações de domínio exigem sessão verificada, isolamento multi-tenant/empresa/unidade (RLS)
-    e precisão decimal exata (NUMERIC(19,4)) representada como string canônica.
+    Alinhado 100% aos controllers Java 21 / Spring Boot 3.3 (`MeController`, `FinancialCatalogsController`,
+    `FinancialRecordsController`, `BankReconciliationController`) e ao contrato fechado de `EPIC-07 / CLZ-020`
+    (Motor Contábil de Partidas Dobradas conforme `ADR-004`).
+
+    Invariantes globais:
+    - Autenticação obrigatória via `Authorization: Bearer <session_token>` ou cookie `clareza_session` (`app.resolve_session_token`).
+    - Isolamento multi-tenant/empresa/filial (RLS via `SET LOCAL ROLE clarity_app`) governado pelos cabeçalhos
+      `X-Clareza-Tenant-Id`, `X-Clareza-Company-Id` e `X-Clareza-Branch-Id`.
+    - Respostas diretas sem envelope `{ data, meta }`; listagens paginadas retornam `{ items, pageInfo }`
+      com cursores vinculados ao escopo (`BoundCursorCodec`).
+    - Precisão decimal exata (`NUMERIC(19,4)`) serializada como string canônica com 4 casas decimais (`"1500.2500"`).
+    - Todas as mutações `POST` exigem `Idempotency-Key` (`^[A-Za-z0-9._:-]{8,128}$`) e retornam o cabeçalho
+      `Idempotency-Replayed: true|false`.
+    - Erros padronizados em RFC 9457 (`application/problem+json`, `type: https://clareza.example/problems/<codigo-kebab>`).
+
 servers:
   - url: /api/v1
     description: API interna versionada v1
 
+security:
+  - BearerSession: []
+  - SessionCookie: []
+
+tags:
+  - name: IAM
+    description: Identidade autenticada e resolução de contexto multi-tenant/empresa/filial
+  - name: FinancialCatalogs
+    description: Catálogos financeiros (participantes, categorias, centros de custo e contas financeiras)
+  - name: FinancialRecords
+    description: Títulos AP/AR, baixas append-only, estornos, cancelamentos, sumário executivo e eventos imutáveis
+  - name: BankReconciliation
+    description: Contas bancárias, importação determinística OFX/CSV, sugestões e conciliação 1:1
+  - name: Accounting
+    description: Motor Contábil de Partidas Dobradas (`CLZ-020` — Plano de Contas, Diário, Estorno e Períodos Contábeis)
+
 components:
+  securitySchemes:
+    BearerSession:
+      type: http
+      scheme: bearer
+      description: Token opaco de sessão validado via SHA-256 em `app.resolve_session_token(token_hash)`.
+    SessionCookie:
+      type: apiKey
+      in: cookie
+      name: clareza_session
+      description: Cookie HttpOnly com token opaco de sessão validado via `app.resolve_session_token`.
+
   parameters:
-    CompanyIdHeader:
-      name: x-clareza-company-id
+    TenantIdHeader:
+      name: X-Clareza-Tenant-Id
       in: header
-      required: true
+      required: false
+      description: UUID opcional do tenant selecionado; validado contra os vínculos ativos do usuário (`400 INVALID_CONTEXT_SELECTION` se inválido ou não autorizado).
+      schema:
+        type: string
+        format: uuid
+    CompanyIdHeader:
+      name: X-Clareza-Company-Id
+      in: header
+      required: false
+      description: "UUID da empresa ativa selecionada. Obrigatório na prática quando o usuário possui mais de uma empresa vinculada (`requiresSelection: true` em `/me`)."
       schema:
         type: string
         format: uuid
     BranchIdHeader:
-      name: x-clareza-branch-id
+      name: X-Clareza-Branch-Id
       in: header
       required: false
+      description: UUID da unidade/filial ativa. Obrigatório em endpoints de domínio quando o usuário possui apenas vínculos de escopo `BRANCH` na empresa ativa (`403 FORBIDDEN` se omitido).
       schema:
         type: string
         format: uuid
+    RequestIdHeader:
+      name: X-Request-Id
+      in: header
+      required: false
+      description: Identificador de correlação propagado no campo `requestId` de respostas de erro RFC 9457.
+      schema:
+        type: string
+        maxLength: 128
     IdempotencyKeyHeader:
       name: Idempotency-Key
       in: header
       required: true
+      description: Chave idempotente obrigatória em toda mutação `POST`. Ausente ou fora do padrão retorna `422 VALIDATION_ERROR` (`INVALID_IDEMPOTENCY_KEY`); reuso com payload divergente retorna `409 IDEMPOTENCY_CONFLICT`.
       schema:
         type: string
         pattern: "^[A-Za-z0-9._:-]{8,128}$"
+    CursorQuery:
+      name: cursor
+      in: query
+      required: false
+      description: Cursor opaco `base64url` emitido em `pageInfo.nextCursor`, criptograficamente vinculado ao contexto e aos filtros ativos (`422 VALIDATION_ERROR` com `INVALID_CURSOR` em caso de troca de escopo/filtros).
+      schema:
+        type: string
+    LimitQuery:
+      name: limit
+      in: query
+      required: false
+      description: Tamanho máximo da página (padrão `25`; normalizado entre `1` e `100`).
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 25
+
+  headers:
+    IdempotencyReplayed:
+      description: Indica se a resposta foi reproduzida a partir de `idempotency_records` (`"true"`) ou recém-executada (`"false"`).
+      required: true
+      schema:
+        type: string
+        enum: ["true", "false"]
+
+  responses:
+    BadRequestContext:
+      description: Cabeçalho de contexto inválido ou fora dos vínculos autorizados (`INVALID_CONTEXT_SELECTION`)
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/ProblemDetail"
+    Unauthorized:
+      description: Sessão ausente, expirada ou revogada (`AUTHENTICATION_REQUIRED`)
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/ProblemDetail"
+    Forbidden:
+      description: Permissão insuficiente, sem vínculo ativo, escopo `BRANCH` sem filial ou violação de isolamento (`FORBIDDEN`, `IDENTITY_NOT_AUTHORIZED`, `NO_ACTIVE_MEMBERSHIP`, `TENANT_ISOLATION_VIOLATION`)
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/ProblemDetail"
+    NotFound:
+      description: Recurso não encontrado no contexto ativo (`NOT_FOUND` ou código específico do domínio)
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/ProblemDetail"
+    Conflict:
+      description: Conflito de estado, unicidade ou idempotência (`IDEMPOTENCY_CONFLICT` ou código específico do domínio)
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/ProblemDetail"
+    UnprocessableEntity:
+      description: Falha de validação de domínio, formato decimal, cursor ou `Idempotency-Key` (`VALIDATION_ERROR`)
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/ProblemDetail"
+    ServiceUnavailable:
+      description: Banco de dados temporariamente indisponível (`DATABASE_UNAVAILABLE`)
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/ProblemDetail"
 
   schemas:
-    ProblemDetail:
-      type: object
-      required:
-        - type
-        - title
-        - status
-        - code
-        - requestId
-      properties:
-        type:
-          type: string
-          format: uri
-          example: https://clareza.example/problems/validation_error
-        title:
-          type: string
-        status:
-          type: integer
-        code:
-          type: string
-        requestId:
-          type: string
-          format: uuid
-        errors:
-          type: array
-          items:
-            $ref: "#/components/schemas/ValidationErrorItem"
+    # =========================================================================
+    # Primitivos e RFC 9457
+    # =========================================================================
+    MoneyString:
+      type: string
+      pattern: "^[+-]?\\d{1,15}(?:\\.\\d{1,4})?$"
+      description: Valor decimal exato `NUMERIC(19,4)` (ponto como separador decimal, sem separador de milhar, até 4 casas decimais; respostas sempre canônicas com 4 casas, ex. `"1500.2500"`).
+      example: "1500.2500"
+
+    NonNegativeMoneyString:
+      type: string
+      pattern: "^\\d{1,15}(?:\\.\\d{1,4})?$"
+      description: Valor decimal não-negativo `NUMERIC(19,4)` sem sinal negativo (ponto como separador decimal, até 4 casas decimais, ex. `"1500.2500"` ou `"0.0000"`).
+      example: "1500.2500"
 
     ValidationErrorItem:
       type: object
-      required:
-        - field
-        - code
-        - message
+      required: [field, code, message]
       properties:
         field:
           type: string
@@ -76,349 +189,3820 @@ components:
         message:
           type: string
 
-    IdentityEnvelope:
+    ProblemDetail:
       type: object
-      required:
-        - data
-        - meta
+      required: [type, title, status, detail, instance, code, requestId]
       properties:
-        data:
-          type: object
-          required:
-            - email
-            - displayName
-            - tenants
-          properties:
-            email:
-              type: string
-              format: email
-            displayName:
-              type: string
-            tenants:
-              type: array
-              items:
-                type: object
-                required: [id, name, companies]
-                properties:
-                  id:
-                    type: string
-                    format: uuid
-                  name:
-                    type: string
-                  companies:
-                    type: array
-                    items:
-                      type: object
-                      required: [id, name, scopes, permissions, branches]
-                      properties:
-                        id:
-                          type: string
-                          format: uuid
-                        name:
-                          type: string
-                        scopes:
-                          type: array
-                          items:
-                            type: string
-                            enum: [TENANT, COMPANY, BRANCH]
-                        permissions:
-                          type: array
-                          items:
-                            type: string
-                        branches:
-                          type: array
-                          items:
-                            type: object
-                            required: [id, name, permissions]
-                            properties:
-                              id:
-                                type: string
-                                format: uuid
-                              name:
-                                type: string
-                              permissions:
-                                type: array
-                                items:
-                                  type: string
-        meta:
-          type: object
-          required: [requestId]
-          properties:
-            requestId:
-              type: string
-              format: uuid
+        type:
+          type: string
+          format: uri
+          description: URI kebab-case derivada de `code` (`https://clareza.example/problems/<code-kebab>`).
+          example: https://clareza.example/problems/validation-error
+        title:
+          type: string
+          example: Unprocessable Entity
+        status:
+          type: integer
+          example: 422
+        detail:
+          type: string
+          example: Falha de validação nos dados informados.
+        instance:
+          type: string
+          example: /api/v1/financial-records
+        code:
+          type: string
+          description: >
+            Código estável de erro de máquina. Catálogo completo:
+            400: `INVALID_CONTEXT_SELECTION`;
+            401: `AUTHENTICATION_REQUIRED`;
+            403: `FORBIDDEN`, `IDENTITY_NOT_AUTHORIZED`, `NO_ACTIVE_MEMBERSHIP`, `TENANT_ISOLATION_VIOLATION`;
+            404: `NOT_FOUND`, `PARTY_NOT_FOUND`, `CATEGORY_NOT_FOUND`, `COST_CENTER_NOT_FOUND`,
+            `FINANCIAL_RECORD_NOT_FOUND`, `SETTLEMENT_NOT_FOUND`, `BANK_ACCOUNT_NOT_FOUND`,
+            `BANK_TRANSACTION_NOT_FOUND`, `RECONCILIATION_NOT_FOUND`, `ACCOUNTING_ACCOUNT_NOT_FOUND`,
+            `JOURNAL_ENTRY_NOT_FOUND`, `ACCOUNTING_PERIOD_NOT_FOUND`;
+            409: `IDEMPOTENCY_CONFLICT`, `FINANCIAL_CATALOG_CONFLICT`, `FINANCIAL_RECORD_CANCELLED`,
+            `FINANCIAL_RECORD_ALREADY_SETTLED`, `SETTLEMENT_AMOUNT_EXCEEDS_OPEN_BALANCE`,
+            `FINANCIAL_RECORD_ALREADY_CANCELLED`, `FINANCIAL_RECORD_HAS_SETTLEMENTS`,
+            `SETTLEMENT_ALREADY_REVERSED`, `BANK_TRANSACTION_ALREADY_RECONCILED`,
+            `FINANCIAL_RECORD_NOT_OPEN`, `RECONCILIATION_DIRECTION_MISMATCH`,
+            `RECONCILIATION_AMOUNT_MISMATCH`, `RECONCILIATION_ALREADY_UNDONE`,
+            `ACCOUNTING_ACCOUNT_CONFLICT`, `JOURNAL_ENTRY_NUMBER_CONFLICT`, `JOURNAL_ENTRY_SOURCE_CONFLICT`,
+            `JOURNAL_ENTRY_NOT_DRAFT`, `JOURNAL_ENTRY_NOT_POSTED`, `JOURNAL_ENTRY_ALREADY_REVERSED`,
+            `ACCOUNTING_PERIOD_CLOSED`, `ACCOUNTING_PERIOD_ALREADY_CLOSED`, `ACCOUNTING_PERIOD_NOT_CLOSED`,
+            `ACCOUNTING_PERIOD_HAS_DRAFTS`;
+            422: `VALIDATION_ERROR`;
+            503: `DATABASE_UNAVAILABLE`.
+        requestId:
+          type: string
+          example: 550e8400-e29b-41d4-a716-446655440000
+        errors:
+          type: array
+          items:
+            $ref: "#/components/schemas/ValidationErrorItem"
 
-    ReconciliationCreateRequest:
+    PageInfo:
       type: object
-      additionalProperties: false
-      required:
-        - financialAccountId
-        - bankTransactionIds
+      required: [limit, hasNextPage, nextCursor]
       properties:
-        financialAccountId:
+        limit:
+          type: integer
+        hasNextPage:
+          type: boolean
+        nextCursor:
+          type: [string, "null"]
+
+    # =========================================================================
+    # IAM (GET /me)
+    # =========================================================================
+    UserSummary:
+      type: object
+      required: [id, email, name, status]
+      properties:
+        id:
           type: string
           format: uuid
-        reconciledAt:
+        email:
+          type: string
+          format: email
+        name:
+          type: string
+        status:
+          type: string
+          example: ACTIVE
+
+    TenantOption:
+      type: object
+      required: [id, name, slug, roleCode, tenantWideAccess]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        slug:
+          type: string
+        roleCode:
+          type: string
+          enum: [TENANT, COMPANY, BRANCH]
+        tenantWideAccess:
+          type: boolean
+
+    CompanyOption:
+      type: object
+      required: [id, tenantId, legalName, tradeName, taxId, roleCode]
+      properties:
+        id:
+          type: string
+          format: uuid
+        tenantId:
+          type: string
+          format: uuid
+        legalName:
+          type: string
+        tradeName:
+          type: string
+        taxId:
+          type: string
+        roleCode:
+          type: string
+          enum: [TENANT, COMPANY, BRANCH]
+
+    BranchOption:
+      type: object
+      required: [id, tenantId, companyId, name, code, taxId]
+      properties:
+        id:
+          type: string
+          format: uuid
+        tenantId:
+          type: string
+          format: uuid
+        companyId:
+          type: string
+          format: uuid
+        name:
+          type: string
+        code:
+          type: string
+        taxId:
+          type: string
+
+    ActiveContextSummary:
+      type: object
+      required:
+        - tenantId
+        - tenantName
+        - companyId
+        - companyTradeName
+        - branchId
+        - branchName
+        - roleCode
+        - tenantWideAccess
+        - allowedCompanyIds
+        - allowedBranchIds
+        - permissions
+      properties:
+        tenantId:
+          type: string
+          format: uuid
+        tenantName:
+          type: string
+        companyId:
+          type: string
+          format: uuid
+        companyTradeName:
+          type: string
+        branchId:
+          type: [string, "null"]
+          format: uuid
+        branchName:
+          type: [string, "null"]
+        roleCode:
+          type: string
+        tenantWideAccess:
+          type: boolean
+        allowedCompanyIds:
+          type: array
+          description: Vazio quando o usuário possui apenas vínculos de escopo `BRANCH` na empresa ativa (regra RLS `FIX-03`).
+          items:
+            type: string
+            format: uuid
+        allowedBranchIds:
+          type: array
+          items:
+            type: string
+            format: uuid
+        permissions:
+          type: array
+          items:
+            type: string
+
+    IdentitySummary:
+      type: object
+      required: [user, tenants, companies, branches, activeContext, requiresSelection]
+      properties:
+        user:
+          $ref: "#/components/schemas/UserSummary"
+        tenants:
+          type: array
+          items:
+            $ref: "#/components/schemas/TenantOption"
+        companies:
+          type: array
+          items:
+            $ref: "#/components/schemas/CompanyOption"
+        branches:
+          type: array
+          items:
+            $ref: "#/components/schemas/BranchOption"
+        activeContext:
+          $ref: "#/components/schemas/ActiveContextSummary"
+        requiresSelection:
+          type: boolean
+
+    # =========================================================================
+    # Catálogos Financeiros (FinancialCatalogsController)
+    # =========================================================================
+    PartyView:
+      type: object
+      required:
+        - id
+        - tenantId
+        - companyId
+        - branchId
+        - code
+        - legalName
+        - tradeName
+        - documentType
+        - documentNumber
+        - partyRole
+        - email
+        - status
+        - createdAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        tenantId:
+          type: string
+          format: uuid
+        companyId:
+          type: string
+          format: uuid
+        branchId:
+          type: [string, "null"]
+          format: uuid
+        code:
+          type: string
+        legalName:
+          type: string
+        tradeName:
+          type: string
+        documentType:
+          type: string
+          enum: [CPF, CNPJ]
+        documentNumber:
+          type: [string, "null"]
+          description: Documento fiscal (`counterparties.tax_id`); pode ser `null` ou conter formatação/máscara em cadastros preexistentes/seed. Na criação (`POST /financial-parties`), exige 11 (CPF) ou 14 (CNPJ) dígitos.
+        partyRole:
+          type: string
+          enum: [CUSTOMER, SUPPLIER, BOTH, OTHER]
+          description: Em listagens oriundas do banco (`counterparties.kind`) retorna `CUSTOMER`, `SUPPLIER` ou `BOTH`.
+        email:
+          type: [string, "null"]
+          format: email
+        status:
+          type: string
+          enum: [ACTIVE, INACTIVE]
+        createdAt:
           type: string
           format: date-time
-        note:
+
+    CreatePartyRequest:
+      type: object
+      required: [legalName, documentNumber, partyRole]
+      properties:
+        branchId:
+          type: [string, "null"]
+          format: uuid
+        code:
+          type: [string, "null"]
+          pattern: "^[A-Za-z0-9._-]{2,40}$"
+          description: Opcional; quando omitido, gerado automaticamente como `PTY-<documentNumberDigits>`.
+        legalName:
           type: string
           minLength: 2
-          maxLength: 500
-        bankTransactionIds:
-          type: array
-          minItems: 1
-          items:
-            type: string
-            format: uuid
-        paymentIds:
-          type: array
-          items:
-            type: string
-            format: uuid
-        receiptIds:
-          type: array
-          items:
-            type: string
-            format: uuid
+          maxLength: 180
+        tradeName:
+          type: [string, "null"]
+          maxLength: 180
+        documentNumber:
+          type: string
+          description: Deve conter exatamente 11 dígitos (CPF) ou 14 dígitos (CNPJ), com ou sem máscara.
+        partyRole:
+          type: string
+          enum: [CUSTOMER, SUPPLIER, BOTH, OTHER]
+          description: "`OTHER` é normalizado para `BOTH` na persistência (`counterparties.kind`)."
+        email:
+          type: [string, "null"]
+          format: email
+          maxLength: 180
 
-    ReconciliationReversalRequest:
+    PartyCursorPageResponse:
       type: object
-      additionalProperties: false
-      required:
-        - groupId
-        - reason
+      required: [items, pageInfo]
       properties:
-        groupId:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/PartyView"
+        pageInfo:
+          $ref: "#/components/schemas/PageInfo"
+
+    FinancialCategoryView:
+      type: object
+      required: [id, tenantId, companyId, branchId, code, name, kind, direction, status, createdAt]
+      properties:
+        id:
           type: string
           format: uuid
+        tenantId:
+          type: string
+          format: uuid
+        companyId:
+          type: string
+          format: uuid
+        branchId:
+          type: [string, "null"]
+          format: uuid
+        code:
+          type: string
+        name:
+          type: string
+        kind:
+          type: string
+          enum: [EXPENSE, REVENUE, BOTH]
+        direction:
+          type: string
+          enum: [PAYABLE, RECEIVABLE, BOTH]
+        accountingAccountId:
+          type: [string, "null"]
+          format: uuid
+          description: "Conta contábil analítica (`accounts.id`, `is_posting = true`) vinculada para contabilização automática (`CLZ-021` / `V11`)."
+        status:
+          type: string
+          enum: [ACTIVE, INACTIVE]
+        createdAt:
+          type: string
+          format: date-time
+
+    CreateCategoryRequest:
+      type: object
+      required: [code, name, kind]
+      properties:
+        branchId:
+          type: [string, "null"]
+          format: uuid
+        code:
+          type: string
+          pattern: "^[A-Za-z0-9._-]{2,40}$"
+        name:
+          type: string
+          minLength: 2
+          maxLength: 160
+        kind:
+          type: string
+          enum: [REVENUE, EXPENSE, PAYABLE, RECEIVABLE, BOTH]
+        accountingAccountId:
+          type: [string, "null"]
+          format: uuid
+          description: "Opcional (`CLZ-021` / `V11`): UUID de conta contábil analítica ativa em `accounts` para contabilização automática."
+
+    CategoryCursorPageResponse:
+      type: object
+      required: [items, pageInfo]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/FinancialCategoryView"
+        pageInfo:
+          $ref: "#/components/schemas/PageInfo"
+
+    CostCenterView:
+      type: object
+      required: [id, tenantId, companyId, branchId, code, name, status, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        tenantId:
+          type: string
+          format: uuid
+        companyId:
+          type: string
+          format: uuid
+        branchId:
+          type: [string, "null"]
+          format: uuid
+        code:
+          type: string
+        name:
+          type: string
+        status:
+          type: string
+          enum: [ACTIVE, INACTIVE]
+        createdAt:
+          type: string
+          format: date-time
+
+    CreateCostCenterRequest:
+      type: object
+      required: [code, name]
+      properties:
+        branchId:
+          type: [string, "null"]
+          format: uuid
+        code:
+          type: string
+          pattern: "^[A-Za-z0-9._-]{2,40}$"
+        name:
+          type: string
+          minLength: 2
+          maxLength: 160
+
+    CostCenterCursorPageResponse:
+      type: object
+      required: [items, pageInfo]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/CostCenterView"
+        pageInfo:
+          $ref: "#/components/schemas/PageInfo"
+
+    FinancialAccountView:
+      type: object
+      required: [id, tenantId, companyId, branchId, code, name, type, currencyCode, status, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        tenantId:
+          type: string
+          format: uuid
+        companyId:
+          type: string
+          format: uuid
+        branchId:
+          type: [string, "null"]
+          format: uuid
+        code:
+          type: string
+        name:
+          type: string
+        type:
+          type: string
+          enum: [CASH, CHECKING, SAVINGS, PAYMENT, OTHER]
+        currencyCode:
+          type: string
+          pattern: "^[A-Z]{3}$"
+          example: BRL
+        accountingAccountId:
+          type: [string, "null"]
+          format: uuid
+          description: "Conta contábil analítica (`accounts.id`, `is_posting = true`) vinculada para contabilização automática de caixa/banco (`CLZ-021` / `V11`)."
+        status:
+          type: string
+          enum: [ACTIVE, INACTIVE]
+        createdAt:
+          type: string
+          format: date-time
+
+    CreateFinancialAccountRequest:
+      type: object
+      required: [code, name]
+      properties:
+        branchId:
+          type: [string, "null"]
+          format: uuid
+        code:
+          type: string
+          pattern: "^[A-Za-z0-9._-]{2,40}$"
+        name:
+          type: string
+          minLength: 2
+          maxLength: 160
+        type:
+          type: [string, "null"]
+          enum: [CASH, CHECKING, SAVINGS, PAYMENT, OTHER, null]
+          default: CHECKING
+        currencyCode:
+          type: [string, "null"]
+          pattern: "^[A-Z]{3}$"
+          default: BRL
+        accountingAccountId:
+          type: [string, "null"]
+          format: uuid
+          description: "Opcional (`CLZ-021` / `V11`): UUID de conta contábil analítica ativa em `accounts` para contabilização automática de caixa/banco."
+
+    FinancialAccountCursorPageResponse:
+      type: object
+      required: [items, pageInfo]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/FinancialAccountView"
+        pageInfo:
+          $ref: "#/components/schemas/PageInfo"
+
+    # =========================================================================
+    # Títulos Financeiros, Baixas, Estornos, Sumário e Eventos
+    # =========================================================================
+    FinancialSettlementView:
+      type: object
+      required: [id, financialRecordId, settlementDate, amount, paymentMethod, bankReference, notes, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        financialRecordId:
+          type: string
+          format: uuid
+        settlementDate:
+          type: string
+          format: date
+        amount:
+          $ref: "#/components/schemas/MoneyString"
+        paymentMethod:
+          type: string
+          enum: [PIX, BOLETO, TED, BANK_DEBIT, CASH, CARD, OTHER]
+        bankReference:
+          type: [string, "null"]
+        notes:
+          type: [string, "null"]
+        createdAt:
+          type: string
+          format: date-time
+
+    FinancialRecordView:
+      type: object
+      required:
+        - id
+        - tenantId
+        - companyId
+        - branchId
+        - partyId
+        - partyName
+        - categoryId
+        - categoryName
+        - costCenterId
+        - costCenterName
+        - recordType
+        - description
+        - documentNumber
+        - issueDate
+        - competenceDate
+        - dueDate
+        - principalAmount
+        - discountAmount
+        - interestAmount
+        - fineAmount
+        - totalAmount
+        - settledAmount
+        - openAmount
+        - persistedStatus
+        - effectiveStatus
+        - createdAt
+        - settlements
+      properties:
+        id:
+          type: string
+          format: uuid
+        tenantId:
+          type: string
+          format: uuid
+        companyId:
+          type: string
+          format: uuid
+        branchId:
+          type: [string, "null"]
+          format: uuid
+        partyId:
+          type: [string, "null"]
+          format: uuid
+        partyName:
+          type: [string, "null"]
+        categoryId:
+          type: [string, "null"]
+          format: uuid
+        categoryName:
+          type: [string, "null"]
+        costCenterId:
+          type: [string, "null"]
+          format: uuid
+        costCenterName:
+          type: [string, "null"]
+        recordType:
+          type: string
+          enum: [PAYABLE, RECEIVABLE]
+        description:
+          type: string
+        documentNumber:
+          type: [string, "null"]
+        issueDate:
+          type: string
+          format: date
+        competenceDate:
+          type: string
+          format: date
+        dueDate:
+          type: string
+          format: date
+        principalAmount:
+          $ref: "#/components/schemas/MoneyString"
+        discountAmount:
+          $ref: "#/components/schemas/MoneyString"
+        interestAmount:
+          $ref: "#/components/schemas/MoneyString"
+        fineAmount:
+          $ref: "#/components/schemas/MoneyString"
+        totalAmount:
+          $ref: "#/components/schemas/MoneyString"
+        settledAmount:
+          $ref: "#/components/schemas/MoneyString"
+        openAmount:
+          $ref: "#/components/schemas/MoneyString"
+        persistedStatus:
+          type: string
+          enum: [OPEN, PARTIALLY_SETTLED, SETTLED, CANCELLED]
+        effectiveStatus:
+          type: string
+          enum: [OPEN, OVERDUE, PARTIALLY_SETTLED, SETTLED, CANCELLED]
+          description: "`OVERDUE` é derivado em tempo de leitura quando `persistedStatus == OPEN` e `dueDate < hoje(America/Manaus)`."
+        createdAt:
+          type: string
+          format: date-time
+        settlements:
+          type: array
+          description: Retornado vazio (`[]`) em `GET /financial-records`; populado com as baixas ativas em `GET /financial-records/{id}` e nas respostas de mutação.
+          items:
+            $ref: "#/components/schemas/FinancialSettlementView"
+
+    CreateFinancialRecordRequest:
+      type: object
+      required: [categoryId, recordType, description, issueDate, dueDate, principalAmount]
+      description: Exige `partyId` OU `counterpartyName`. `competenceDate` assume `issueDate` se omitido. `dueDate >= issueDate`.
+      properties:
+        branchId:
+          type: [string, "null"]
+          format: uuid
+        partyId:
+          type: [string, "null"]
+          format: uuid
+        categoryId:
+          type: string
+          format: uuid
+        costCenterId:
+          type: [string, "null"]
+          format: uuid
+        recordType:
+          type: string
+          enum: [PAYABLE, RECEIVABLE]
+        description:
+          type: string
+          minLength: 3
+          maxLength: 500
+        documentNumber:
+          type: [string, "null"]
+          maxLength: 80
+        issueDate:
+          type: string
+          format: date
+        competenceDate:
+          type: [string, "null"]
+          format: date
+        dueDate:
+          type: string
+          format: date
+        principalAmount:
+          $ref: "#/components/schemas/MoneyString"
+        discountAmount:
+          type: [string, "null"]
+          pattern: "^[+]?\\d{1,15}(?:\\.\\d{1,4})?$"
+        interestAmount:
+          type: [string, "null"]
+          pattern: "^[+]?\\d{1,15}(?:\\.\\d{1,4})?$"
+        fineAmount:
+          type: [string, "null"]
+          pattern: "^[+]?\\d{1,15}(?:\\.\\d{1,4})?$"
+        counterpartyName:
+          type: [string, "null"]
+          maxLength: 180
+        currencyCode:
+          type: [string, "null"]
+          pattern: "^[A-Z]{3}$"
+          default: BRL
+
+    FinancialRecordCursorPageResponse:
+      type: object
+      required: [items, pageInfo]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/FinancialRecordView"
+        pageInfo:
+          $ref: "#/components/schemas/PageInfo"
+
+    CreateSettlementRequest:
+      type: object
+      required: [settlementDate, amount]
+      properties:
+        settlementDate:
+          type: string
+          format: date
+        amount:
+          $ref: "#/components/schemas/MoneyString"
+          description: Valor de principal baixado (estritamente > 0 e <= openAmount).
+        paymentMethod:
+          type: [string, "null"]
+          enum: [PIX, BOLETO, TED, BANK_DEBIT, CASH, CARD, OTHER, null]
+          default: PIX
+        bankReference:
+          type: [string, "null"]
+          maxLength: 120
+        notes:
+          type: [string, "null"]
+          maxLength: 500
+        financialAccountId:
+          type: [string, "null"]
+          format: uuid
+          description: Opcional; quando omitido, resolve automaticamente a primeira conta ativa compatível (ou cria `DEFAULT-CASH`).
+        interestAmount:
+          type: [string, "null"]
+          pattern: "^[+]?\\d{1,15}(?:\\.\\d{1,4})?$"
+        fineAmount:
+          type: [string, "null"]
+          pattern: "^[+]?\\d{1,15}(?:\\.\\d{1,4})?$"
+        discountAmount:
+          type: [string, "null"]
+          pattern: "^[+]?\\d{1,15}(?:\\.\\d{1,4})?$"
+
+    ReverseSettlementRequest:
+      type: object
+      required: [reason]
+      properties:
         reason:
           type: string
           minLength: 4
           maxLength: 500
         occurredAt:
+          type: [string, "null"]
+          format: date-time
+
+    CancelFinancialRecordRequest:
+      type: object
+      required: [reason]
+      properties:
+        reason:
+          type: string
+          minLength: 5
+          maxLength: 240
+
+    FinancialSummaryView:
+      type: object
+      required:
+        - companyId
+        - branchId
+        - referenceDateManaus
+        - openPayables
+        - overduePayables
+        - settledPayables
+        - openReceivables
+        - overdueReceivables
+        - settledReceivables
+        - projectedNetBalance
+      properties:
+        companyId:
+          type: string
+          format: uuid
+        branchId:
+          type: [string, "null"]
+          format: uuid
+        referenceDateManaus:
+          type: string
+          format: date
+        openPayables:
+          $ref: "#/components/schemas/MoneyString"
+        overduePayables:
+          $ref: "#/components/schemas/MoneyString"
+        settledPayables:
+          $ref: "#/components/schemas/MoneyString"
+        openReceivables:
+          $ref: "#/components/schemas/MoneyString"
+        overdueReceivables:
+          $ref: "#/components/schemas/MoneyString"
+        settledReceivables:
+          $ref: "#/components/schemas/MoneyString"
+        projectedNetBalance:
+          $ref: "#/components/schemas/MoneyString"
+          description: Calculado como `openReceivables - openPayables`.
+
+    FinancialEventView:
+      type: object
+      required:
+        - id
+        - tenantId
+        - companyId
+        - branchId
+        - financialRecordId
+        - eventType
+        - amount
+        - payload
+        - actorUserId
+        - occurredAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        tenantId:
+          type: string
+          format: uuid
+        companyId:
+          type: string
+          format: uuid
+        branchId:
+          type: [string, "null"]
+          format: uuid
+        financialRecordId:
+          type: string
+          format: uuid
+        eventType:
+          type: string
+          enum: [PAYMENT, PAYMENT_REVERSAL, RECEIPT, RECEIPT_REVERSAL]
+        amount:
+          $ref: "#/components/schemas/MoneyString"
+          description: Valor de caixa (`cash_amount`) do evento.
+        payload:
+          type: object
+          additionalProperties: true
+          description: Inclui `principalAmount`, `financialAccountId` (quando presente) e `note` (observação ou justificativa de estorno).
+        actorUserId:
+          type: string
+          format: uuid
+        occurredAt:
           type: string
           format: date-time
 
+    FinancialEventCursorPageResponse:
+      type: object
+      required: [items, pageInfo]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/FinancialEventView"
+        pageInfo:
+          $ref: "#/components/schemas/PageInfo"
+
+    # =========================================================================
+    # Conciliação Bancária (BankReconciliationController)
+    # =========================================================================
+    BankAccountView:
+      type: object
+      required:
+        - id
+        - tenantId
+        - companyId
+        - branchId
+        - bankCode
+        - bankName
+        - agencyNumber
+        - accountNumber
+        - accountType
+        - currencyCode
+        - initialBalance
+        - status
+        - createdAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        tenantId:
+          type: string
+          format: uuid
+        companyId:
+          type: string
+          format: uuid
+        branchId:
+          type: [string, "null"]
+          format: uuid
+        bankCode:
+          type: string
+        bankName:
+          type: string
+        agencyNumber:
+          type: string
+        accountNumber:
+          type: string
+        accountType:
+          type: string
+          enum: [CHECKING, SAVINGS, PAYMENT]
+        currencyCode:
+          type: string
+          example: BRL
+        initialBalance:
+          $ref: "#/components/schemas/MoneyString"
+        status:
+          type: string
+          enum: [ACTIVE, INACTIVE]
+        createdAt:
+          type: string
+          format: date-time
+
+    CreateBankAccountRequest:
+      type: object
+      required: [bankCode, bankName, accountNumber]
+      properties:
+        branchId:
+          type: [string, "null"]
+          format: uuid
+        bankCode:
+          type: string
+        bankName:
+          type: string
+        agencyNumber:
+          type: [string, "null"]
+          default: "0001"
+        accountNumber:
+          type: string
+        accountType:
+          type: [string, "null"]
+          enum: [CHECKING, SAVINGS, PAYMENT, null]
+          default: CHECKING
+        initialBalance:
+          type: [string, "null"]
+          pattern: "^[+-]?\\d{1,15}(?:\\.\\d{1,4})?$"
+
+    BankAccountCursorPageResponse:
+      type: object
+      required: [items, pageInfo]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/BankAccountView"
+        pageInfo:
+          $ref: "#/components/schemas/PageInfo"
+
+    BankStatementImportView:
+      type: object
+      required:
+        - id
+        - tenantId
+        - companyId
+        - branchId
+        - bankAccountId
+        - format
+        - fileName
+        - sourceChecksum
+        - importOutcome
+        - totalLines
+        - insertedLines
+        - duplicateLines
+        - importedAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        tenantId:
+          type: string
+          format: uuid
+        companyId:
+          type: string
+          format: uuid
+        branchId:
+          type: [string, "null"]
+          format: uuid
+        bankAccountId:
+          type: string
+          format: uuid
+        format:
+          type: string
+          enum: [OFX, CSV]
+        fileName:
+          type: string
+        sourceChecksum:
+          type: string
+          description: SHA-256 hexadecimal do conteúdo bruto do extrato.
+        importOutcome:
+          type: string
+          enum: [NEW_IMPORT, DUPLICATE_FILE]
+        totalLines:
+          type: integer
+        insertedLines:
+          type: integer
+        duplicateLines:
+          type: integer
+        importedAt:
+          type: string
+          format: date-time
+
+    BankStatementImportCursorPageResponse:
+      type: object
+      required: [items, pageInfo]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/BankStatementImportView"
+        pageInfo:
+          $ref: "#/components/schemas/PageInfo"
+
+    CreateStatementImportRequest:
+      type: object
+      required: [bankAccountId, content]
+      properties:
+        bankAccountId:
+          type: string
+          format: uuid
+        format:
+          type: [string, "null"]
+          enum: [OFX, CSV, null]
+          description: Opcional; detectado automaticamente como `OFX` se o conteúdo contiver `<OFX`/`<STMTTRN>`, caso contrário `CSV`.
+        fileName:
+          type: [string, "null"]
+          maxLength: 255
+        content:
+          type: string
+          minLength: 1
+          description: Conteúdo textual completo do extrato OFX 1.x/2.x ou CSV (`;` ou `,`).
+
+    ReconciliationSuggestionView:
+      type: object
+      required: [financialRecordId, recordType, description, partyName, dueDate, openAmount, score, reasons]
+      properties:
+        financialRecordId:
+          type: string
+          format: uuid
+        recordType:
+          type: string
+          enum: [PAYABLE, RECEIVABLE]
+        description:
+          type: string
+        partyName:
+          type: [string, "null"]
+        dueDate:
+          type: string
+          format: date
+        openAmount:
+          $ref: "#/components/schemas/MoneyString"
+        score:
+          type: integer
+          minimum: 0
+          maximum: 100
+        reasons:
+          type: array
+          items:
+            type: string
+
+    BankTransactionView:
+      type: object
+      required:
+        - id
+        - tenantId
+        - companyId
+        - branchId
+        - bankAccountId
+        - statementImportId
+        - postedDate
+        - direction
+        - amount
+        - description
+        - externalReference
+        - movementHash
+        - reconciliationStatus
+        - activeReconciliationId
+        - suggestions
+        - createdAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        tenantId:
+          type: string
+          format: uuid
+        companyId:
+          type: string
+          format: uuid
+        branchId:
+          type: [string, "null"]
+          format: uuid
+        bankAccountId:
+          type: string
+          format: uuid
+        statementImportId:
+          type: string
+          format: uuid
+        postedDate:
+          type: string
+          format: date
+          description: Data civil em `America/Manaus` derivada de `booked_at`.
+        direction:
+          type: string
+          enum: [DEBIT, CREDIT]
+        amount:
+          $ref: "#/components/schemas/MoneyString"
+          description: Valor absoluto positivo; a direção está em `direction`.
+        description:
+          type: string
+        externalReference:
+          type: [string, "null"]
+        movementHash:
+          type: string
+        reconciliationStatus:
+          type: string
+          enum: [UNMATCHED, RECONCILED]
+        activeReconciliationId:
+          type: [string, "null"]
+          format: uuid
+          description: UUID do grupo de conciliação ativo (`bank_reconciliation_groups.id` sem reversão) quando `reconciliationStatus == RECONCILED`, ou `null` quando `UNMATCHED`. Usado diretamente em `POST /reconciliations/{id}/undo`.
+        suggestions:
+          type: array
+          description: Até 5 sugestões ordenadas por `score DESC, dueDate ASC` para transações `UNMATCHED`.
+          items:
+            $ref: "#/components/schemas/ReconciliationSuggestionView"
+        createdAt:
+          type: string
+          format: date-time
+
+    BankTransactionCursorPageResponse:
+      type: object
+      required: [items, pageInfo]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/BankTransactionView"
+        pageInfo:
+          $ref: "#/components/schemas/PageInfo"
+
+    BankReconciliationView:
+      type: object
+      required:
+        - id
+        - tenantId
+        - companyId
+        - branchId
+        - bankTransactionId
+        - financialRecordId
+        - settlementId
+        - matchedAmount
+        - status
+        - notes
+        - matchedByUserId
+        - matchedAt
+        - undoneAt
+        - undoReason
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: Identificador do grupo imutável (`bank_reconciliation_groups.id`), usado em `POST /reconciliations/{id}/undo`.
+        tenantId:
+          type: string
+          format: uuid
+        companyId:
+          type: string
+          format: uuid
+        branchId:
+          type: [string, "null"]
+          format: uuid
+        bankTransactionId:
+          type: string
+          format: uuid
+        financialRecordId:
+          type: string
+          format: uuid
+        settlementId:
+          type: string
+          format: uuid
+        matchedAmount:
+          $ref: "#/components/schemas/MoneyString"
+        status:
+          type: string
+          enum: [MATCHED, UNDONE]
+        notes:
+          type: [string, "null"]
+        matchedByUserId:
+          type: string
+          format: uuid
+        matchedAt:
+          type: string
+          format: date-time
+        undoneAt:
+          type: [string, "null"]
+          format: date-time
+        undoReason:
+          type: [string, "null"]
+
+    BankReconciliationCursorPageResponse:
+      type: object
+      required: [items, pageInfo]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/BankReconciliationView"
+        pageInfo:
+          $ref: "#/components/schemas/PageInfo"
+
+    MatchReconciliationRequest:
+      type: object
+      required: [bankTransactionId, financialRecordId]
+      properties:
+        bankTransactionId:
+          type: string
+          format: uuid
+        financialRecordId:
+          type: string
+          format: uuid
+        notes:
+          type: [string, "null"]
+          maxLength: 500
+
+    UndoReconciliationRequest:
+      type: object
+      required: [reason]
+      properties:
+        reason:
+          type: string
+          minLength: 5
+          maxLength: 240
+
+    # =========================================================================
+    # Motor Contábil de Partidas Dobradas (EPIC-07 / CLZ-020 — ADR-004)
+    # =========================================================================
+    AccountingAccountType:
+      type: string
+      enum: [ASSET, LIABILITY, EQUITY, REVENUE, COST, EXPENSE]
+
+    AccountNormalSide:
+      type: string
+      enum: [DEBIT, CREDIT]
+
+    DreGroup:
+      type: string
+      enum:
+        - GROSS_REVENUE
+        - REVENUE_DEDUCTIONS
+        - COGS
+        - OPERATING_EXPENSES
+        - FINANCIAL_REVENUE
+        - FINANCIAL_EXPENSE
+        - INCOME_TAX
+
+    AccountingAccountView:
+      type: object
+      required:
+        - id
+        - tenantId
+        - companyId
+        - parentId
+        - code
+        - name
+        - accountType
+        - normalSide
+        - dreGroup
+        - isPosting
+        - isActive
+        - createdAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        tenantId:
+          type: string
+          format: uuid
+        companyId:
+          type: string
+          format: uuid
+        parentId:
+          type: [string, "null"]
+          format: uuid
+        code:
+          type: string
+          example: "1.1.01.001"
+        name:
+          type: string
+          example: Caixa Geral
+        accountType:
+          $ref: "#/components/schemas/AccountingAccountType"
+        normalSide:
+          $ref: "#/components/schemas/AccountNormalSide"
+        dreGroup:
+          oneOf:
+            - $ref: "#/components/schemas/DreGroup"
+            - type: "null"
+        isPosting:
+          type: boolean
+          description: "`true` para conta analítica (aceita lançamentos); `false` para conta sintética/agrupadora."
+        isActive:
+          type: boolean
+        createdAt:
+          type: string
+          format: date-time
+
+    CreateAccountingAccountRequest:
+      type: object
+      required: [code, name, accountType, normalSide, isPosting]
+      properties:
+        parentId:
+          type: [string, "null"]
+          format: uuid
+          description: Deve referenciar uma conta sintética (`isPosting = false`) ativa do mesmo `accountType` na mesma empresa.
+        code:
+          type: string
+          pattern: "^[A-Z0-9][A-Z0-9._-]{0,59}$"
+          example: "1.1.01.001"
+        name:
+          type: string
+          minLength: 2
+          maxLength: 180
+        accountType:
+          $ref: "#/components/schemas/AccountingAccountType"
+        normalSide:
+          $ref: "#/components/schemas/AccountNormalSide"
+        dreGroup:
+          oneOf:
+            - $ref: "#/components/schemas/DreGroup"
+            - type: "null"
+          description: Permitido apenas quando `accountType` for `REVENUE`, `COST` ou `EXPENSE`.
+        isPosting:
+          type: boolean
+
+    AccountingAccountCursorPageResponse:
+      type: object
+      required: [items, pageInfo]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/AccountingAccountView"
+        pageInfo:
+          $ref: "#/components/schemas/PageInfo"
+
+    JournalEntryStatus:
+      type: string
+      enum: [DRAFT, POSTED, REVERSED]
+
+    JournalEntryLineView:
+      type: object
+      required:
+        - id
+        - lineNumber
+        - accountId
+        - accountCode
+        - accountName
+        - costCenterId
+        - costCenterCode
+        - description
+        - debit
+        - credit
+      properties:
+        id:
+          type: string
+          format: uuid
+        lineNumber:
+          type: integer
+          minimum: 1
+        accountId:
+          type: [string, "null"]
+          format: uuid
+        accountCode:
+          type: string
+        accountName:
+          type: string
+        costCenterId:
+          type: [string, "null"]
+          format: uuid
+        costCenterCode:
+          type: [string, "null"]
+        description:
+          type: [string, "null"]
+        debit:
+          $ref: "#/components/schemas/MoneyString"
+        credit:
+          $ref: "#/components/schemas/MoneyString"
+
+    JournalEntrySummaryView:
+      type: object
+      required:
+        - id
+        - tenantId
+        - companyId
+        - branchId
+        - entryNumber
+        - entryDate
+        - description
+        - sourceType
+        - sourceId
+        - status
+        - postedAt
+        - reversesEntryId
+        - totalDebit
+        - totalCredit
+        - lineCount
+        - createdById
+        - createdAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        tenantId:
+          type: string
+          format: uuid
+        companyId:
+          type: string
+          format: uuid
+        branchId:
+          type: [string, "null"]
+          format: uuid
+        entryNumber:
+          type: string
+        entryDate:
+          type: string
+          format: date
+        description:
+          type: string
+        sourceType:
+          type: [string, "null"]
+          example: MANUAL
+        sourceId:
+          type: [string, "null"]
+          format: uuid
+        status:
+          $ref: "#/components/schemas/JournalEntryStatus"
+        postedAt:
+          type: [string, "null"]
+          format: date-time
+        reversesEntryId:
+          type: [string, "null"]
+          format: uuid
+        totalDebit:
+          $ref: "#/components/schemas/MoneyString"
+        totalCredit:
+          $ref: "#/components/schemas/MoneyString"
+        lineCount:
+          type: integer
+          minimum: 0
+        createdById:
+          type: string
+          format: uuid
+        createdAt:
+          type: string
+          format: date-time
+
+    JournalEntryDetailView:
+      allOf:
+        - $ref: "#/components/schemas/JournalEntrySummaryView"
+        - type: object
+          required: [lines]
+          properties:
+            lines:
+              type: array
+              items:
+                $ref: "#/components/schemas/JournalEntryLineView"
+
+    JournalEntryCursorPageResponse:
+      type: object
+      required: [items, pageInfo]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/JournalEntrySummaryView"
+        pageInfo:
+          $ref: "#/components/schemas/PageInfo"
+
+    CreateJournalEntryLineRequest:
+      type: object
+      required: [accountId, debit, credit]
+      description: Cada linha deve ter exatamente um lado positivo (`debit > 0 && credit == 0` ou `credit > 0 && debit == 0`).
+      properties:
+        accountId:
+          type: string
+          format: uuid
+          description: Deve referenciar conta analítica (`isPosting = true`) e ativa em `accounts`.
+        costCenterId:
+          type: [string, "null"]
+          format: uuid
+        description:
+          type: [string, "null"]
+          maxLength: 500
+        debit:
+          $ref: "#/components/schemas/NonNegativeMoneyString"
+        credit:
+          $ref: "#/components/schemas/NonNegativeMoneyString"
+
+    CreateJournalEntryRequest:
+      type: object
+      required: [entryDate, description, lines]
+      properties:
+        branchId:
+          type: [string, "null"]
+          format: uuid
+        entryNumber:
+          type: [string, "null"]
+          maxLength: 60
+          description: Opcional; gerado deterministicamente se omitido (ex. `JE-202606-000001`).
+        entryDate:
+          type: string
+          format: date
+        description:
+          type: string
+          minLength: 3
+          maxLength: 500
+        sourceType:
+          type: [string, "null"]
+          maxLength: 80
+          default: MANUAL
+          description: "Origem do lançamento. O valor `'REVERSAL'` é reservado exclusivamente ao endpoint `POST /accounting/entries/{id}/reverse` (rejeitado com `422 VALIDATION_ERROR` / `RESERVED_SOURCE_TYPE` se enviado em `POST /accounting/entries`)."
+        sourceId:
+          type: [string, "null"]
+          format: uuid
+        postImmediately:
+          type: boolean
+          default: true
+          description: Quando `true`, executa coreografia `DRAFT -> lines -> POSTED` atomicamente na mesma transação (`ADR-004`).
+        lines:
+          type: array
+          minItems: 2
+          items:
+            $ref: "#/components/schemas/CreateJournalEntryLineRequest"
+
+    ReverseJournalEntryRequest:
+      type: object
+      required: [reason]
+      properties:
+        reason:
+          type: string
+          minLength: 5
+          maxLength: 500
+        reversalDate:
+          type: [string, "null"]
+          format: date
+          description: Data contábil do lançamento de estorno. Quando omitida, assume a data atual em `America/Manaus`. Deve pertencer a um período contábil `OPEN` ou `REOPENED`.
+        entryNumber:
+          type: [string, "null"]
+          maxLength: 60
+
+    AccountingPeriodStatus:
+      type: string
+      enum: [OPEN, CLOSED, REOPENED]
+
+    AccountingPeriodView:
+      type: object
+      required:
+        - id
+        - tenantId
+        - companyId
+        - year
+        - month
+        - status
+        - closedAt
+        - closedById
+        - reopenedAt
+        - reopenedById
+        - reopenReason
+        - updatedAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        tenantId:
+          type: string
+          format: uuid
+        companyId:
+          type: string
+          format: uuid
+        year:
+          type: integer
+          minimum: 2000
+          maximum: 2100
+        month:
+          type: integer
+          minimum: 1
+          maximum: 12
+        status:
+          $ref: "#/components/schemas/AccountingPeriodStatus"
+        closedAt:
+          type: [string, "null"]
+          format: date-time
+        closedById:
+          type: [string, "null"]
+          format: uuid
+        reopenedAt:
+          type: [string, "null"]
+          format: date-time
+        reopenedById:
+          type: [string, "null"]
+          format: uuid
+        reopenReason:
+          type: [string, "null"]
+        updatedAt:
+          type: string
+          format: date-time
+
+    AccountingPeriodListResponse:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/AccountingPeriodView"
+
+    CloseAccountingPeriodRequest:
+      type: object
+      properties:
+        note:
+          type: [string, "null"]
+          maxLength: 500
+
+    ReopenAccountingPeriodRequest:
+      type: object
+      required: [reason]
+      properties:
+        reason:
+          type: string
+          minLength: 10
+          maxLength: 500
+
+    # =========================================================================
+    # Contabilização Automática (EPIC-07 / CLZ-021 — ADR-004 §4 / V11)
+    # =========================================================================
+    AccountingPostingRegime:
+      type: string
+      enum: [CASH, ACCRUAL]
+      description: "`CASH` contabiliza exclusivamente na liquidação; `ACCRUAL` provisiona na emissão (`COALESCE(issue_date, due_date)`) e baixa contra conta de controle."
+
+    AccountingPostingSettingsView:
+      type: object
+      required:
+        - companyId
+        - autoPostingEnabled
+        - regime
+        - payablesControlAccountId
+        - receivablesControlAccountId
+        - interestExpenseAccountId
+        - interestRevenueAccountId
+        - discountReceivedAccountId
+        - discountGrantedAccountId
+        - updatedAt
+      properties:
+        companyId:
+          type: string
+          format: uuid
+        autoPostingEnabled:
+          type: boolean
+        regime:
+          $ref: "#/components/schemas/AccountingPostingRegime"
+        payablesControlAccountId:
+          type: [string, "null"]
+          format: uuid
+        receivablesControlAccountId:
+          type: [string, "null"]
+          format: uuid
+        interestExpenseAccountId:
+          type: [string, "null"]
+          format: uuid
+        interestRevenueAccountId:
+          type: [string, "null"]
+          format: uuid
+        discountReceivedAccountId:
+          type: [string, "null"]
+          format: uuid
+        discountGrantedAccountId:
+          type: [string, "null"]
+          format: uuid
+        updatedAt:
+          type: [string, "null"]
+          format: date-time
+          description: "`null` quando a empresa ainda usa configuração padrão implícita (`autoPostingEnabled: false`, `regime: CASH`)."
+
+    UpsertAccountingPostingSettingsRequest:
+      type: object
+      required: [autoPostingEnabled, regime]
+      description: "Todas as contas informadas devem ser analíticas (`isPosting = true`) e ativas em `accounts`. Quando `autoPostingEnabled = true` e `regime = ACCRUAL`, `payablesControlAccountId` e `receivablesControlAccountId` são obrigatórios."
+      properties:
+        autoPostingEnabled:
+          type: boolean
+        regime:
+          $ref: "#/components/schemas/AccountingPostingRegime"
+        payablesControlAccountId:
+          type: [string, "null"]
+          format: uuid
+        receivablesControlAccountId:
+          type: [string, "null"]
+          format: uuid
+        interestExpenseAccountId:
+          type: [string, "null"]
+          format: uuid
+        interestRevenueAccountId:
+          type: [string, "null"]
+          format: uuid
+        discountReceivedAccountId:
+          type: [string, "null"]
+          format: uuid
+        discountGrantedAccountId:
+          type: [string, "null"]
+          format: uuid
+
+    # =========================================================================
+    # Relatórios Contábeis Derivados (EPIC-07 / CLZ-022 — ADR-004 §2.2)
+    # =========================================================================
+    AccountingDataSource:
+      type: string
+      enum: [ACCOUNTING_POSTED, EMPTY_NO_POSTINGS]
+      description: >
+        Critério exato por relatório (saldo líquido zero após estornos permanece `ACCOUNTING_POSTED`):
+        - Balancete (`/trial-balance`): `ACCOUNTING_POSTED` se existir ao menos 1 `journal_entries` com `status IN ('POSTED', 'REVERSED')` e `entry_date <= toDate` no escopo `(companyId, effectiveBranchId)`; senão `EMPTY_NO_POSTINGS`.
+        - Razão (`/general-ledger`): `ACCOUNTING_POSTED` se existir ao menos 1 `journal_entry_lines` da conta vinculada a `journal_entries` com `status IN ('POSTED', 'REVERSED')` e `entry_date <= toDate` no escopo; senão `EMPTY_NO_POSTINGS`.
+        - DRE (`/dre`): `ACCOUNTING_POSTED` se existir ao menos 1 `journal_entry_lines` de conta com `dre_group IS NOT NULL` pertencente a `journal_entries` com `status IN ('POSTED', 'REVERSED')` no intervalo `[fromDate, toDate]` no escopo; senão `EMPTY_NO_POSTINGS`.
+
+    BalanceSide:
+      type: string
+      enum: [DEBIT, CREDIT, ZERO]
+
+    TrialBalanceRowView:
+      type: object
+      required:
+        - accountId
+        - accountCode
+        - accountName
+        - accountType
+        - normalSide
+        - isPosting
+        - parentId
+        - openingBalance
+        - openingSide
+        - periodDebit
+        - periodCredit
+        - closingBalance
+        - closingSide
+      properties:
+        accountId:
+          type: string
+          format: uuid
+        accountCode:
+          type: string
+        accountName:
+          type: string
+        accountType:
+          $ref: "#/components/schemas/AccountingAccountType"
+        normalSide:
+          $ref: "#/components/schemas/AccountNormalSide"
+        isPosting:
+          type: boolean
+        parentId:
+          type: [string, "null"]
+          format: uuid
+        openingBalance:
+          $ref: "#/components/schemas/NonNegativeMoneyString"
+          description: Saldo anterior absoluto (`entry_date < fromDate`).
+        openingSide:
+          $ref: "#/components/schemas/BalanceSide"
+        periodDebit:
+          $ref: "#/components/schemas/NonNegativeMoneyString"
+        periodCredit:
+          $ref: "#/components/schemas/NonNegativeMoneyString"
+        closingBalance:
+          $ref: "#/components/schemas/NonNegativeMoneyString"
+          description: Saldo final absoluto acumulado até `toDate`.
+        closingSide:
+          $ref: "#/components/schemas/BalanceSide"
+
+    TrialBalanceReportView:
+      type: object
+      required:
+        - companyId
+        - branchId
+        - fromDate
+        - toDate
+        - generatedAt
+        - dataSource
+        - isBalanced
+        - totalOpeningDebit
+        - totalOpeningCredit
+        - totalPeriodDebit
+        - totalPeriodCredit
+        - totalClosingDebit
+        - totalClosingCredit
+        - rows
+      properties:
+        companyId:
+          type: string
+          format: uuid
+        branchId:
+          type: [string, "null"]
+          format: uuid
+        fromDate:
+          type: string
+          format: date
+        toDate:
+          type: string
+          format: date
+        generatedAt:
+          type: string
+          format: date-time
+        dataSource:
+          $ref: "#/components/schemas/AccountingDataSource"
+        isBalanced:
+          type: boolean
+          description: "Verdadeiro se e somente se `totalOpeningDebit == totalOpeningCredit`, `totalPeriodDebit == totalPeriodCredit` e `totalClosingDebit == totalClosingCredit`."
+        totalOpeningDebit:
+          $ref: "#/components/schemas/NonNegativeMoneyString"
+        totalOpeningCredit:
+          $ref: "#/components/schemas/NonNegativeMoneyString"
+        totalPeriodDebit:
+          $ref: "#/components/schemas/NonNegativeMoneyString"
+        totalPeriodCredit:
+          $ref: "#/components/schemas/NonNegativeMoneyString"
+        totalClosingDebit:
+          $ref: "#/components/schemas/NonNegativeMoneyString"
+        totalClosingCredit:
+          $ref: "#/components/schemas/NonNegativeMoneyString"
+        rows:
+          type: array
+          description: "Lista exclusivamente contas analíticas (`isPosting = true`), garantindo ausência de dupla contagem nos totais (`totalOpening*`, `totalPeriod*`, `totalClosing*`)."
+          items:
+            $ref: "#/components/schemas/TrialBalanceRowView"
+
+    GeneralLedgerMovementView:
+      type: object
+      required:
+        - lineId
+        - journalEntryId
+        - entryNumber
+        - entryDate
+        - entryStatus
+        - sourceType
+        - sourceId
+        - reversesEntryId
+        - lineNumber
+        - description
+        - costCenterCode
+        - debit
+        - credit
+        - runningBalance
+        - runningSide
+      properties:
+        lineId:
+          type: string
+          format: uuid
+        journalEntryId:
+          type: string
+          format: uuid
+        entryNumber:
+          type: string
+        entryDate:
+          type: string
+          format: date
+        entryStatus:
+          type: string
+          enum: [POSTED, REVERSED]
+        sourceType:
+          type: [string, "null"]
+        sourceId:
+          type: [string, "null"]
+          format: uuid
+        reversesEntryId:
+          type: [string, "null"]
+          format: uuid
+        lineNumber:
+          type: integer
+          minimum: 1
+        description:
+          type: string
+          description: "Resolvida via `COALESCE(NULLIF(btrim(l.description), ''), je.description)` (pois `journal_entry_lines.description` é nullable em `V1:351`)."
+        costCenterCode:
+          type: [string, "null"]
+        debit:
+          $ref: "#/components/schemas/NonNegativeMoneyString"
+        credit:
+          $ref: "#/components/schemas/NonNegativeMoneyString"
+        runningBalance:
+          $ref: "#/components/schemas/NonNegativeMoneyString"
+          description: "Saldo acumulado absoluto da conta após esta partida: inclui `openingBalance` (`entry_date < fromDate`) somado ao saldo acumulado das páginas anteriores `[fromDate .. cursor]` mais as linhas precedentes da página atual (nunca window function isolada após o `WHERE` keyset)."
+        runningSide:
+          $ref: "#/components/schemas/BalanceSide"
+
+    GeneralLedgerReportView:
+      type: object
+      required:
+        - companyId
+        - branchId
+        - account
+        - fromDate
+        - toDate
+        - generatedAt
+        - dataSource
+        - openingBalance
+        - openingSide
+        - totalDebit
+        - totalCredit
+        - closingBalance
+        - closingSide
+        - items
+        - pageInfo
+      properties:
+        companyId:
+          type: string
+          format: uuid
+        branchId:
+          type: [string, "null"]
+          format: uuid
+        account:
+          $ref: "#/components/schemas/AccountingAccountView"
+        fromDate:
+          type: string
+          format: date
+        toDate:
+          type: string
+          format: date
+        generatedAt:
+          type: string
+          format: date-time
+        dataSource:
+          $ref: "#/components/schemas/AccountingDataSource"
+        openingBalance:
+          $ref: "#/components/schemas/NonNegativeMoneyString"
+        openingSide:
+          $ref: "#/components/schemas/BalanceSide"
+        totalDebit:
+          $ref: "#/components/schemas/NonNegativeMoneyString"
+          description: "Total de débitos da conta no período completo `[fromDate, toDate]` (invariante entre páginas)."
+        totalCredit:
+          $ref: "#/components/schemas/NonNegativeMoneyString"
+          description: "Total de créditos da conta no período completo `[fromDate, toDate]` (invariante entre páginas)."
+        closingBalance:
+          $ref: "#/components/schemas/NonNegativeMoneyString"
+          description: "Saldo final absoluto da conta em `toDate` (invariante entre páginas)."
+        closingSide:
+          $ref: "#/components/schemas/BalanceSide"
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/GeneralLedgerMovementView"
+        pageInfo:
+          $ref: "#/components/schemas/PageInfo"
+
+    DreSectionCode:
+      type: string
+      enum:
+        - GROSS_REVENUE
+        - REVENUE_DEDUCTIONS
+        - NET_REVENUE
+        - COGS
+        - GROSS_PROFIT
+        - OPERATING_EXPENSES
+        - OPERATING_INCOME
+        - FINANCIAL_REVENUE
+        - FINANCIAL_EXPENSE
+        - FINANCIAL_RESULT
+        - EBT
+        - INCOME_TAX
+        - NET_INCOME
+
+    DreAccountBreakdownView:
+      type: object
+      required: [accountId, accountCode, accountName, amount, journalEntryIds]
+      properties:
+        accountId:
+          type: string
+          format: uuid
+        accountCode:
+          type: string
+        accountName:
+          type: string
+        amount:
+          $ref: "#/components/schemas/MoneyString"
+        journalEntryIds:
+          type: array
+          description: "UUIDs dos lançamentos (`journal_entries.id`) que compõem o saldo da conta no período para drill-down (vazio quando `includeEntryIds = false`)."
+          items:
+            type: string
+            format: uuid
+
+    DreSectionView:
+      type: object
+      required: [code, label, kind, sign, amount, accounts, journalEntryIds]
+      properties:
+        code:
+          $ref: "#/components/schemas/DreSectionCode"
+        label:
+          type: string
+        kind:
+          type: string
+          enum: [GROUP, SUBTOTAL, TOTAL]
+        sign:
+          type: string
+          enum: ["+", "-", "="]
+        amount:
+          $ref: "#/components/schemas/MoneyString"
+          description: "Valor calculado pela fórmula canônica de sinais de `ADR-004 §2.2`."
+        accounts:
+          type: array
+          items:
+            $ref: "#/components/schemas/DreAccountBreakdownView"
+        journalEntryIds:
+          type: array
+          description: "Lista deduplicada dos `journal_entries.id` que compõem a rubrica (drill-down)."
+          items:
+            type: string
+            format: uuid
+
+    DreReportView:
+      type: object
+      required:
+        - companyId
+        - branchId
+        - fromDate
+        - toDate
+        - generatedAt
+        - dataSource
+        - grossRevenue
+        - revenueDeductions
+        - netRevenue
+        - cogs
+        - grossProfit
+        - operatingExpenses
+        - operatingIncome
+        - financialRevenue
+        - financialExpense
+        - financialResult
+        - ebt
+        - incomeTax
+        - netIncome
+        - netMarginPercent
+        - sections
+      properties:
+        companyId:
+          type: string
+          format: uuid
+        branchId:
+          type: [string, "null"]
+          format: uuid
+        fromDate:
+          type: string
+          format: date
+        toDate:
+          type: string
+          format: date
+        generatedAt:
+          type: string
+          format: date-time
+        dataSource:
+          $ref: "#/components/schemas/AccountingDataSource"
+        grossRevenue:
+          $ref: "#/components/schemas/MoneyString"
+        revenueDeductions:
+          $ref: "#/components/schemas/MoneyString"
+        netRevenue:
+          $ref: "#/components/schemas/MoneyString"
+        cogs:
+          $ref: "#/components/schemas/MoneyString"
+        grossProfit:
+          $ref: "#/components/schemas/MoneyString"
+        operatingExpenses:
+          $ref: "#/components/schemas/MoneyString"
+        operatingIncome:
+          $ref: "#/components/schemas/MoneyString"
+        financialRevenue:
+          $ref: "#/components/schemas/MoneyString"
+        financialExpense:
+          $ref: "#/components/schemas/MoneyString"
+        financialResult:
+          $ref: "#/components/schemas/MoneyString"
+        ebt:
+          $ref: "#/components/schemas/MoneyString"
+        incomeTax:
+          $ref: "#/components/schemas/MoneyString"
+        netIncome:
+          $ref: "#/components/schemas/MoneyString"
+        netMarginPercent:
+          type: [string, "null"]
+          pattern: "^[+-]?\\d{1,15}(?:\\.\\d{1,4})?$"
+          description: "Margem líquida percentual `(netIncome / netRevenue) * 100` calculada em `BigDecimal` com escala `4` e `RoundingMode.HALF_UP` (`ADR-005`), ou `null` sempre que `netRevenue <= 0.0000`."
+        sections:
+          type: array
+          items:
+            $ref: "#/components/schemas/DreSectionView"
+
 paths:
+  # ===========================================================================
+  # IAM — MeController
+  # ===========================================================================
   /me:
     get:
+      tags: [IAM]
       operationId: getAuthenticatedIdentity
-      summary: Resolve a identidade autenticada e seu diretório autorizado de tenants, empresas e filiais
+      summary: Resolve a identidade autenticada, diretório autorizado e contexto ativo
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/CompanyIdHeader"
+        - $ref: "#/components/parameters/BranchIdHeader"
+        - $ref: "#/components/parameters/RequestIdHeader"
       responses:
         "200":
-          description: Identidade e contexto resolvidos
+          description: Identidade e contexto resolvidos (`IdentitySummary` direto, sem envelope)
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/IdentityEnvelope"
+                $ref: "#/components/schemas/IdentitySummary"
+        "400":
+          $ref: "#/components/responses/BadRequestContext"
         "401":
-          description: Identidade ausente ou sessão inválida
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ProblemDetail"
+          $ref: "#/components/responses/Unauthorized"
         "403":
-          description: Identidade sem vínculo autorizado (MEMBERSHIP_REQUIRED)
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ProblemDetail"
+          $ref: "#/components/responses/Forbidden"
         "503":
-          description: Banco de dados indisponível
+          $ref: "#/components/responses/ServiceUnavailable"
+
+  # ===========================================================================
+  # Catálogos Financeiros — FinancialCatalogsController
+  # ===========================================================================
+  /financial-parties:
+    get:
+      tags: [FinancialCatalogs]
+      operationId: listFinancialParties
+      summary: Lista participantes ativos (`counterparties`) com paginação keyset `(name, id)`
+      description: Exige permissão `catalog.read`.
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/CompanyIdHeader"
+        - $ref: "#/components/parameters/BranchIdHeader"
+        - $ref: "#/components/parameters/RequestIdHeader"
+        - name: role
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [CUSTOMER, SUPPLIER, BOTH, OTHER]
+        - $ref: "#/components/parameters/CursorQuery"
+        - $ref: "#/components/parameters/LimitQuery"
+      responses:
+        "200":
+          description: Página de participantes
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ProblemDetail"
-
-  /financial/catalogs:
-    get:
-      operationId: listFinancialCatalogs
+                $ref: "#/components/schemas/PartyCursorPageResponse"
+        "400":
+          $ref: "#/components/responses/BadRequestContext"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+    post:
+      tags: [FinancialCatalogs]
+      operationId: createFinancialParty
+      summary: Cadastra participante (`counterparties`) com idempotência e auditoria
+      description: Exige permissão `catalog.write`.
       parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
         - $ref: "#/components/parameters/CompanyIdHeader"
         - $ref: "#/components/parameters/BranchIdHeader"
+        - $ref: "#/components/parameters/RequestIdHeader"
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreatePartyRequest"
+      responses:
+        "201":
+          description: Participante cadastrado
+          headers:
+            Idempotency-Replayed:
+              $ref: "#/components/headers/IdempotencyReplayed"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PartyView"
+        "400":
+          $ref: "#/components/responses/BadRequestContext"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+
+  /financial-categories:
+    get:
+      tags: [FinancialCatalogs]
+      operationId: listFinancialCategories
+      summary: Lista categorias financeiras ativas (`financial_categories`) com paginação keyset `(code, id)`
+      description: Exige permissão `catalog.read`.
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/CompanyIdHeader"
+        - $ref: "#/components/parameters/BranchIdHeader"
+        - $ref: "#/components/parameters/RequestIdHeader"
+        - name: kind
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [EXPENSE, REVENUE, PAYABLE, RECEIVABLE, BOTH]
+        - $ref: "#/components/parameters/CursorQuery"
+        - $ref: "#/components/parameters/LimitQuery"
       responses:
         "200":
-          description: Catálogos financeiros ativos no escopo
+          description: Página de categorias financeiras
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CategoryCursorPageResponse"
+        "400":
+          $ref: "#/components/responses/BadRequestContext"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
     post:
-      operationId: createFinancialCatalog
+      tags: [FinancialCatalogs]
+      operationId: createFinancialCategory
+      summary: Cadastra categoria financeira (`financial_categories`) com idempotência e auditoria
+      description: Exige permissão `catalog.write`.
       parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
         - $ref: "#/components/parameters/CompanyIdHeader"
         - $ref: "#/components/parameters/BranchIdHeader"
+        - $ref: "#/components/parameters/RequestIdHeader"
         - $ref: "#/components/parameters/IdempotencyKeyHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateCategoryRequest"
       responses:
         "201":
-          description: Cadastro financeiro criado
+          description: Categoria financeira criada
+          headers:
+            Idempotency-Replayed:
+              $ref: "#/components/headers/IdempotencyReplayed"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FinancialCategoryView"
+        "400":
+          $ref: "#/components/responses/BadRequestContext"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
 
-  /payables:
+  /cost-centers:
     get:
-      operationId: listPayables
+      tags: [FinancialCatalogs]
+      operationId: listCostCenters
+      summary: Lista centros de custo ativos (`cost_centers`) com paginação keyset `(code, id)`
+      description: Exige permissão `catalog.read`.
       parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
         - $ref: "#/components/parameters/CompanyIdHeader"
         - $ref: "#/components/parameters/BranchIdHeader"
+        - $ref: "#/components/parameters/RequestIdHeader"
+        - $ref: "#/components/parameters/CursorQuery"
+        - $ref: "#/components/parameters/LimitQuery"
       responses:
         "200":
-          description: Lista paginada de contas a pagar
+          description: Página de centros de custo
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CostCenterCursorPageResponse"
+        "400":
+          $ref: "#/components/responses/BadRequestContext"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
     post:
-      operationId: createPayable
+      tags: [FinancialCatalogs]
+      operationId: createCostCenter
+      summary: Cadastra centro de custo (`cost_centers`) com idempotência e auditoria
+      description: Exige permissão `catalog.write`.
       parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
         - $ref: "#/components/parameters/CompanyIdHeader"
         - $ref: "#/components/parameters/BranchIdHeader"
+        - $ref: "#/components/parameters/RequestIdHeader"
         - $ref: "#/components/parameters/IdempotencyKeyHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateCostCenterRequest"
       responses:
         "201":
-          description: Conta a pagar criada
+          description: Centro de custo criado
+          headers:
+            Idempotency-Replayed:
+              $ref: "#/components/headers/IdempotencyReplayed"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CostCenterView"
+        "400":
+          $ref: "#/components/responses/BadRequestContext"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
 
-  /payables/settlements:
-    post:
-      operationId: createPayableSettlement
-      parameters:
-        - $ref: "#/components/parameters/CompanyIdHeader"
-        - $ref: "#/components/parameters/BranchIdHeader"
-        - $ref: "#/components/parameters/IdempotencyKeyHeader"
-      responses:
-        "201":
-          description: Baixa parcial ou total de conta a pagar registrada
-
-  /payables/reversals:
-    post:
-      operationId: createPayableReversal
-      parameters:
-        - $ref: "#/components/parameters/CompanyIdHeader"
-        - $ref: "#/components/parameters/BranchIdHeader"
-        - $ref: "#/components/parameters/IdempotencyKeyHeader"
-      responses:
-        "201":
-          description: Estorno append-only de baixa registrado
-
-  /payables/history:
+  /financial-accounts:
     get:
-      operationId: getPayableHistory
+      tags: [FinancialCatalogs]
+      operationId: listFinancialAccounts
+      summary: Lista contas financeiras ativas (`financial_accounts`) com paginação keyset `(code, id)`
+      description: Exige permissão `catalog.read`.
       parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
         - $ref: "#/components/parameters/CompanyIdHeader"
         - $ref: "#/components/parameters/BranchIdHeader"
+        - $ref: "#/components/parameters/RequestIdHeader"
+        - $ref: "#/components/parameters/CursorQuery"
+        - $ref: "#/components/parameters/LimitQuery"
       responses:
         "200":
-          description: Timeline cronológica e auditoria de projeção do título
-
-  /receivables:
-    get:
-      operationId: listReceivables
+          description: Página de contas financeiras
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FinancialAccountCursorPageResponse"
+        "400":
+          $ref: "#/components/responses/BadRequestContext"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+    post:
+      tags: [FinancialCatalogs]
+      operationId: createFinancialAccount
+      summary: Cadastra conta financeira (`financial_accounts`) com idempotência e auditoria
+      description: Exige permissão `catalog.write`.
       parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
         - $ref: "#/components/parameters/CompanyIdHeader"
         - $ref: "#/components/parameters/BranchIdHeader"
+        - $ref: "#/components/parameters/RequestIdHeader"
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateFinancialAccountRequest"
+      responses:
+        "201":
+          description: Conta financeira criada
+          headers:
+            Idempotency-Replayed:
+              $ref: "#/components/headers/IdempotencyReplayed"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FinancialAccountView"
+        "400":
+          $ref: "#/components/responses/BadRequestContext"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+
+  # ===========================================================================
+  # Núcleo Financeiro AP/AR — FinancialRecordsController
+  # ===========================================================================
+  /financial-records:
+    get:
+      tags: [FinancialRecords]
+      operationId: listFinancialRecords
+      summary: Lista títulos AP/AR (`payables` + `receivables`) com paginação keyset `(due_date, id)` e derivação SQL de `OVERDUE`
+      description: >
+        Exige permissão granular por tipo (`payables.view` para `PAYABLE`, `receivables.view` para `RECEIVABLE`, ou `financial.read` para ambos — sem escalonamento cruzado entre AP e AR).
+        Quando `status` não é informado (ou difere de `CANCELLED`), registros cancelados (soft-deleted) são omitidos.
+        Para performance, `settlements` retorna vazio (`[]`) na listagem — carregue o detalhe em `GET /financial-records/{id}`.
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/CompanyIdHeader"
+        - $ref: "#/components/parameters/BranchIdHeader"
+        - $ref: "#/components/parameters/RequestIdHeader"
+        - name: type
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [PAYABLE, RECEIVABLE]
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [OPEN, OVERDUE, PARTIAL, PARTIALLY_SETTLED, SETTLED, CANCELLED]
+        - $ref: "#/components/parameters/CursorQuery"
+        - $ref: "#/components/parameters/LimitQuery"
       responses:
         "200":
-          description: Lista paginada de contas a receber
+          description: Página de títulos financeiros
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FinancialRecordCursorPageResponse"
+        "400":
+          $ref: "#/components/responses/BadRequestContext"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
     post:
-      operationId: createReceivable
+      tags: [FinancialRecords]
+      operationId: createFinancialRecord
+      summary: Cria título financeiro (`payables` ou `receivables`) com validação de catálogos, idempotência e auditoria
+      description: Exige permissão granular por `recordType` (`payables.manage` para `PAYABLE`, `receivables.manage` para `RECEIVABLE`, ou `financial.write` — sem escalonamento AP/AR).
       parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
         - $ref: "#/components/parameters/CompanyIdHeader"
         - $ref: "#/components/parameters/BranchIdHeader"
+        - $ref: "#/components/parameters/RequestIdHeader"
         - $ref: "#/components/parameters/IdempotencyKeyHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateFinancialRecordRequest"
       responses:
         "201":
-          description: Conta a receber criada
+          description: Título financeiro criado
+          headers:
+            Idempotency-Replayed:
+              $ref: "#/components/headers/IdempotencyReplayed"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FinancialRecordView"
+        "400":
+          $ref: "#/components/responses/BadRequestContext"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
 
-  /receivables/settlements:
-    post:
-      operationId: createReceivableSettlement
-      parameters:
-        - $ref: "#/components/parameters/CompanyIdHeader"
-        - $ref: "#/components/parameters/BranchIdHeader"
-        - $ref: "#/components/parameters/IdempotencyKeyHeader"
-      responses:
-        "201":
-          description: Recebimento parcial ou total registrado
-
-  /receivables/reversals:
-    post:
-      operationId: createReceivableReversal
-      parameters:
-        - $ref: "#/components/parameters/CompanyIdHeader"
-        - $ref: "#/components/parameters/BranchIdHeader"
-        - $ref: "#/components/parameters/IdempotencyKeyHeader"
-      responses:
-        "201":
-          description: Estorno append-only de recebimento registrado
-
-  /receivables/history:
+  /financial-records/{id}:
     get:
-      operationId: getReceivableHistory
+      tags: [FinancialRecords]
+      operationId: getFinancialRecordById
+      summary: Obtém detalhe completo de um título financeiro incluindo baixas ativas (`settlements[]`)
+      description: Exige permissão granular compatível com o tipo do título (`payables.view`, `receivables.view` ou `financial.read`).
       parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
         - $ref: "#/components/parameters/CompanyIdHeader"
         - $ref: "#/components/parameters/BranchIdHeader"
+        - $ref: "#/components/parameters/RequestIdHeader"
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
       responses:
         "200":
-          description: Timeline cronológica e auditoria de projeção do título
+          description: Detalhe do título financeiro
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FinancialRecordView"
+        "400":
+          $ref: "#/components/responses/BadRequestContext"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
 
-  /bank/imports:
-    get:
-      operationId: listBankImports
+  /financial-records/{id}/settlements:
+    post:
+      tags: [FinancialRecords]
+      operationId: settleFinancialRecord
+      summary: Registra baixa parcial ou integral append-only (`payments`/`receipts`) atualizando projeção via trigger
+      description: Exige permissão granular compatível com o tipo do título (`payables.manage`, `receivables.manage` ou `financial.settle`). Retorna HTTP `200` com o `FinancialRecordView` atualizado.
       parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
         - $ref: "#/components/parameters/CompanyIdHeader"
         - $ref: "#/components/parameters/BranchIdHeader"
+        - $ref: "#/components/parameters/RequestIdHeader"
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateSettlementRequest"
       responses:
         "200":
-          description: Lotes de importação bancária paginados
+          description: Baixa registrada e projeção do título atualizada
+          headers:
+            Idempotency-Replayed:
+              $ref: "#/components/headers/IdempotencyReplayed"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FinancialRecordView"
+        "400":
+          $ref: "#/components/responses/BadRequestContext"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+
+  /financial-records/{id}/settlements/{settlementId}/reverse:
     post:
-      operationId: createBankImport
+      tags: [FinancialRecords]
+      operationId: reverseFinancialSettlement
+      summary: Estorna uma baixa financeira via evento append-only (`payment_reversals`/`receipt_reversals`)
+      description: Exige permissão granular compatível com o tipo do título (`payables.manage`, `receivables.manage` ou `financial.settle`). Retorna HTTP `200` com o `FinancialRecordView` atualizado.
       parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
         - $ref: "#/components/parameters/CompanyIdHeader"
         - $ref: "#/components/parameters/BranchIdHeader"
+        - $ref: "#/components/parameters/RequestIdHeader"
         - $ref: "#/components/parameters/IdempotencyKeyHeader"
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: settlementId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReverseSettlementRequest"
+      responses:
+        "200":
+          description: Baixa estornada e projeção recalculada
+          headers:
+            Idempotency-Replayed:
+              $ref: "#/components/headers/IdempotencyReplayed"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FinancialRecordView"
+        "400":
+          $ref: "#/components/responses/BadRequestContext"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+
+  /financial-records/{id}/cancel:
+    post:
+      tags: [FinancialRecords]
+      operationId: cancelFinancialRecord
+      summary: Cancela título aberto sem baixas ativas via soft-delete controlado
+      description: Exige permissão granular compatível com o tipo do título (`payables.manage`, `receivables.manage` ou `financial.cancel`). Rejeita títulos com baixas ativas (`409 FINANCIAL_RECORD_HAS_SETTLEMENTS`).
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/CompanyIdHeader"
+        - $ref: "#/components/parameters/BranchIdHeader"
+        - $ref: "#/components/parameters/RequestIdHeader"
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CancelFinancialRecordRequest"
+      responses:
+        "200":
+          description: Título cancelado
+          headers:
+            Idempotency-Replayed:
+              $ref: "#/components/headers/IdempotencyReplayed"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FinancialRecordView"
+        "400":
+          $ref: "#/components/responses/BadRequestContext"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+
+  /financial-summary:
+    get:
+      tags: [FinancialRecords]
+      operationId: getFinancialSummary
+      summary: Sumário financeiro executivo agregado diretamente no PostgreSQL (referência `America/Manaus`)
+      description: Exige ao menos `payables.view`, `receivables.view` ou `financial.read` (agrega exclusivamente o lado AP/AR autorizado ao usuário).
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/CompanyIdHeader"
+        - $ref: "#/components/parameters/BranchIdHeader"
+        - $ref: "#/components/parameters/RequestIdHeader"
+      responses:
+        "200":
+          description: Sumário financeiro do escopo ativo
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FinancialSummaryView"
+        "400":
+          $ref: "#/components/responses/BadRequestContext"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /financial-events:
+    get:
+      tags: [FinancialRecords]
+      operationId: listFinancialEvents
+      summary: Lista cronológica reversa de eventos financeiros imutáveis (`payments`, `receipts` e estornos)
+      description: Exige ao menos `payables.view`, `receivables.view` ou `financial.read` (filtra estritamente eventos do lado AP/AR autorizado). Paginação keyset `(occurred_at DESC, id DESC)`.
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/CompanyIdHeader"
+        - $ref: "#/components/parameters/BranchIdHeader"
+        - $ref: "#/components/parameters/RequestIdHeader"
+        - name: financialRecordId
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+        - $ref: "#/components/parameters/CursorQuery"
+        - $ref: "#/components/parameters/LimitQuery"
+      responses:
+        "200":
+          description: Página de eventos financeiros imutáveis
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FinancialEventCursorPageResponse"
+        "400":
+          $ref: "#/components/responses/BadRequestContext"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+
+  # ===========================================================================
+  # Conciliação Bancária — BankReconciliationController
+  # ===========================================================================
+  /bank-accounts:
+    get:
+      tags: [BankReconciliation]
+      operationId: listBankAccounts
+      summary: Lista contas bancárias ativas (`financial_accounts` com `type IN ('CHECKING', 'SAVINGS', 'PAYMENT')`)
+      description: Exige permissão `bank.read`. Paginação keyset `(name ASC, id ASC)`.
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/CompanyIdHeader"
+        - $ref: "#/components/parameters/BranchIdHeader"
+        - $ref: "#/components/parameters/RequestIdHeader"
+        - $ref: "#/components/parameters/CursorQuery"
+        - $ref: "#/components/parameters/LimitQuery"
+      responses:
+        "200":
+          description: Página de contas bancárias
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BankAccountCursorPageResponse"
+        "400":
+          $ref: "#/components/responses/BadRequestContext"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+    post:
+      tags: [BankReconciliation]
+      operationId: createBankAccount
+      summary: Cadastra conta bancária (`financial_accounts`)
+      description: Exige permissão `bank.write`.
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/CompanyIdHeader"
+        - $ref: "#/components/parameters/BranchIdHeader"
+        - $ref: "#/components/parameters/RequestIdHeader"
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateBankAccountRequest"
       responses:
         "201":
-          description: Arquivo CSV/OFX importado atomicamente
+          description: Conta bancária cadastrada
+          headers:
+            Idempotency-Replayed:
+              $ref: "#/components/headers/IdempotencyReplayed"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BankAccountView"
+        "400":
+          $ref: "#/components/responses/BadRequestContext"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
 
-  /bank/transactions:
+  /bank-statement-imports:
     get:
+      tags: [BankReconciliation]
+      operationId: listBankStatementImports
+      summary: Lista lotes de importação bancária (`bank_imports`) com paginação keyset `(created_at DESC, id DESC)`
+      description: Exige permissão `bank.read`.
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/CompanyIdHeader"
+        - $ref: "#/components/parameters/BranchIdHeader"
+        - $ref: "#/components/parameters/RequestIdHeader"
+        - name: bankAccountId
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+        - $ref: "#/components/parameters/CursorQuery"
+        - $ref: "#/components/parameters/LimitQuery"
+      responses:
+        "200":
+          description: Página de lotes de importação bancária
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BankStatementImportCursorPageResponse"
+        "400":
+          $ref: "#/components/responses/BadRequestContext"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+    post:
+      tags: [BankReconciliation]
+      operationId: importBankStatement
+      summary: Importa extrato bancário OFX 1.x/2.x ou CSV de forma atômica e deduplicada por `content_hash`
+      description: >
+        Exige permissão `bank.write`.
+        Retorna `201` com `importOutcome: "NEW_IMPORT"` para novo arquivo ou `200` com `importOutcome: "DUPLICATE_FILE"`
+        quando o mesmo `content_hash` já foi importado na conta bancária.
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/CompanyIdHeader"
+        - $ref: "#/components/parameters/BranchIdHeader"
+        - $ref: "#/components/parameters/RequestIdHeader"
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateStatementImportRequest"
+      responses:
+        "200":
+          description: Arquivo já importado anteriormente (`importOutcome = DUPLICATE_FILE`)
+          headers:
+            Idempotency-Replayed:
+              $ref: "#/components/headers/IdempotencyReplayed"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BankStatementImportView"
+        "201":
+          description: Extrato importado atomicamente (`importOutcome = NEW_IMPORT`)
+          headers:
+            Idempotency-Replayed:
+              $ref: "#/components/headers/IdempotencyReplayed"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BankStatementImportView"
+        "400":
+          $ref: "#/components/responses/BadRequestContext"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+
+  /bank-transactions:
+    get:
+      tags: [BankReconciliation]
       operationId: listBankTransactions
+      summary: Lista transações bancárias importadas com sugestões determinísticas de conciliação (score 0–100)
+      description: Exige permissão `bank.read`. Paginação keyset `(booked_at DESC, id DESC)`.
       parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
         - $ref: "#/components/parameters/CompanyIdHeader"
         - $ref: "#/components/parameters/BranchIdHeader"
+        - $ref: "#/components/parameters/RequestIdHeader"
+        - name: bankAccountId
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [UNMATCHED, RECONCILED]
+        - $ref: "#/components/parameters/CursorQuery"
+        - $ref: "#/components/parameters/LimitQuery"
       responses:
         "200":
-          description: Transações bancárias importadas paginadas
+          description: Página de transações bancárias
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BankTransactionCursorPageResponse"
+        "400":
+          $ref: "#/components/responses/BadRequestContext"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
 
-  /bank/reconciliations:
+  /reconciliations:
     get:
+      tags: [BankReconciliation]
       operationId: listBankReconciliations
+      summary: Lista grupos de conciliação bancária (`bank_reconciliation_groups`) com paginação keyset `(reconciled_at DESC, id DESC)`
+      description: Exige permissão `reconciliation.read`.
       parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
         - $ref: "#/components/parameters/CompanyIdHeader"
         - $ref: "#/components/parameters/BranchIdHeader"
+        - $ref: "#/components/parameters/RequestIdHeader"
+        - name: bankAccountId
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+        - name: status
+          in: query
+          required: false
+          description: Filtra por estado da conciliação (`ACTIVE` ou `REVERSED`; aceita aliases `MATCHED` e `UNDONE`; valor inválido retorna `422 INVALID_RECONCILIATION_STATUS`).
+          schema:
+            type: string
+            enum: [ACTIVE, REVERSED, MATCHED, UNDONE]
+        - $ref: "#/components/parameters/CursorQuery"
+        - $ref: "#/components/parameters/LimitQuery"
       responses:
         "200":
-          description: Grupos de conciliação bancária paginados
-    post:
-      operationId: createBankReconciliation
-      parameters:
-        - $ref: "#/components/parameters/CompanyIdHeader"
-        - $ref: "#/components/parameters/BranchIdHeader"
-        - $ref: "#/components/parameters/IdempotencyKeyHeader"
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/ReconciliationCreateRequest"
-      responses:
-        "201":
-          description: Grupo de conciliação (1:1, 1:N ou N:1) criado com reservas exclusivas
+          description: Página de grupos de conciliação bancária
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BankReconciliationCursorPageResponse"
+        "400":
+          $ref: "#/components/responses/BadRequestContext"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
 
-  /bank/reconciliations/reversals:
+  /reconciliations/match:
     post:
-      operationId: reverseBankReconciliation
+      tags: [BankReconciliation]
+      operationId: matchBankReconciliation
+      summary: Pareia atomicamente 1:1 uma transação bancária `UNMATCHED` com um título em aberto
+      description: >
+        Exige permissão `reconciliation.write`.
+        Cria o evento financeiro (`payments`/`receipts`) + grupo (`bank_reconciliation_groups`) + itens (`bank_reconciliation_items`)
+        na mesma transação RLS. Valida direção compatível (`DEBIT<->PAYABLE`, `CREDIT<->RECEIVABLE`) e igualdade exata de valor.
       parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
         - $ref: "#/components/parameters/CompanyIdHeader"
         - $ref: "#/components/parameters/BranchIdHeader"
+        - $ref: "#/components/parameters/RequestIdHeader"
         - $ref: "#/components/parameters/IdempotencyKeyHeader"
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/ReconciliationReversalRequest"
+              $ref: "#/components/schemas/MatchReconciliationRequest"
       responses:
         "201":
-          description: Reversão append-only registrada e reservas liberadas
+          description: Conciliação 1:1 realizada
+          headers:
+            Idempotency-Replayed:
+              $ref: "#/components/headers/IdempotencyReplayed"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BankReconciliationView"
+        "400":
+          $ref: "#/components/responses/BadRequestContext"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+
+  /reconciliations/{id}/undo:
+    post:
+      tags: [BankReconciliation]
+      operationId: undoBankReconciliation
+      summary: Desfaz conciliação bancária via evento append-only (`bank_reconciliation_reversals`) e estorna a baixa vinculada
+      description: 'Exige permissão `reconciliation.write`. Retorna HTTP `200` com `status: "UNDONE"`.'
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/CompanyIdHeader"
+        - $ref: "#/components/parameters/BranchIdHeader"
+        - $ref: "#/components/parameters/RequestIdHeader"
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+        - name: id
+          in: path
+          required: true
+          description: UUID do grupo de conciliação (`bank_reconciliation_groups.id`).
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UndoReconciliationRequest"
+      responses:
+        "200":
+          description: Conciliação revertida e reservas liberadas
+          headers:
+            Idempotency-Replayed:
+              $ref: "#/components/headers/IdempotencyReplayed"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BankReconciliationView"
+        "400":
+          $ref: "#/components/responses/BadRequestContext"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+
+  # ===========================================================================
+  # Motor Contábil de Partidas Dobradas — EPIC-07 / CLZ-020 (ADR-004)
+  # ===========================================================================
+  /accounting/accounts:
+    get:
+      tags: [Accounting]
+      operationId: listAccountingAccounts
+      summary: Lista o Plano de Contas (`accounts`) da empresa ativa com paginação keyset `(code ASC, id ASC)`
+      description: Exige permissão `accounting.read`.
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/CompanyIdHeader"
+        - $ref: "#/components/parameters/BranchIdHeader"
+        - $ref: "#/components/parameters/RequestIdHeader"
+        - name: accountType
+          in: query
+          required: false
+          schema:
+            $ref: "#/components/schemas/AccountingAccountType"
+        - name: isPosting
+          in: query
+          required: false
+          schema:
+            type: boolean
+        - name: includeInactive
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: false
+        - $ref: "#/components/parameters/CursorQuery"
+        - $ref: "#/components/parameters/LimitQuery"
+      responses:
+        "200":
+          description: Página de contas contábeis
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccountingAccountCursorPageResponse"
+        "400":
+          $ref: "#/components/responses/BadRequestContext"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+    post:
+      tags: [Accounting]
+      operationId: createAccountingAccount
+      summary: Cadastra conta no Plano de Contas (`accounts`) com validação hierárquica, idempotência e auditoria
+      description: Exige permissão `accounting.write` e acesso em nível de empresa/tenant (`app.can_access_company`).
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/CompanyIdHeader"
+        - $ref: "#/components/parameters/BranchIdHeader"
+        - $ref: "#/components/parameters/RequestIdHeader"
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateAccountingAccountRequest"
+      responses:
+        "201":
+          description: Conta contábil criada
+          headers:
+            Idempotency-Replayed:
+              $ref: "#/components/headers/IdempotencyReplayed"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccountingAccountView"
+        "400":
+          $ref: "#/components/responses/BadRequestContext"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+
+  /accounting/accounts/{id}:
+    get:
+      tags: [Accounting]
+      operationId: getAccountingAccountById
+      summary: Obtém detalhe de uma conta contábil (`accounts`)
+      description: Exige permissão `accounting.read`.
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/CompanyIdHeader"
+        - $ref: "#/components/parameters/BranchIdHeader"
+        - $ref: "#/components/parameters/RequestIdHeader"
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Detalhe da conta contábil
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccountingAccountView"
+        "400":
+          $ref: "#/components/responses/BadRequestContext"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+
+  /accounting/entries:
+    get:
+      tags: [Accounting]
+      operationId: listJournalEntries
+      summary: Lista lançamentos contábeis (`journal_entries`) com paginação keyset `(entry_date DESC, entry_number DESC, id DESC)`
+      description: Exige permissão `accounting.read`. Totais `totalDebit`, `totalCredit` e `lineCount` são agregados diretamente no PostgreSQL.
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/CompanyIdHeader"
+        - $ref: "#/components/parameters/BranchIdHeader"
+        - $ref: "#/components/parameters/RequestIdHeader"
+        - name: fromDate
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date
+        - name: toDate
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date
+        - name: status
+          in: query
+          required: false
+          schema:
+            $ref: "#/components/schemas/JournalEntryStatus"
+        - name: sourceType
+          in: query
+          required: false
+          schema:
+            type: string
+            maxLength: 80
+        - name: sourceId
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+        - $ref: "#/components/parameters/CursorQuery"
+        - $ref: "#/components/parameters/LimitQuery"
+      responses:
+        "200":
+          description: Página de lançamentos contábeis
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JournalEntryCursorPageResponse"
+        "400":
+          $ref: "#/components/responses/BadRequestContext"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+    post:
+      tags: [Accounting]
+      operationId: createJournalEntry
+      summary: Cria lançamento contábil de partidas dobradas (`journal_entries` + `journal_entry_lines`)
+      description: >
+        Exige permissão `accounting.write`.
+        Valida $\sum \text{debit} = \sum \text{credit} > 0$, valores não-negativos de `debit`/`credit`, mínimo 2 linhas analíticas ativas,
+        período contábil aberto (sob advisory lock compartilhado) e rejeita `sourceType = 'REVERSAL'` (`422 RESERVED_SOURCE_TYPE`, reservado a `/reverse`).
+        Quando `postImmediately = true`, executa `INSERT DRAFT -> INSERT lines -> UPDATE POSTED` na mesma transação RLS (`ADR-004`).
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/CompanyIdHeader"
+        - $ref: "#/components/parameters/BranchIdHeader"
+        - $ref: "#/components/parameters/RequestIdHeader"
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateJournalEntryRequest"
+      responses:
+        "201":
+          description: Lançamento contábil criado (em `POSTED` ou `DRAFT`)
+          headers:
+            Idempotency-Replayed:
+              $ref: "#/components/headers/IdempotencyReplayed"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JournalEntryDetailView"
+        "400":
+          $ref: "#/components/responses/BadRequestContext"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+
+  /accounting/entries/{id}:
+    get:
+      tags: [Accounting]
+      operationId: getJournalEntryById
+      summary: Obtém cabeçalho e todas as partidas (`journal_entry_lines`) de um lançamento contábil
+      description: Exige permissão `accounting.read`.
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/CompanyIdHeader"
+        - $ref: "#/components/parameters/BranchIdHeader"
+        - $ref: "#/components/parameters/RequestIdHeader"
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Detalhe completo do lançamento contábil
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JournalEntryDetailView"
+        "400":
+          $ref: "#/components/responses/BadRequestContext"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+
+  /accounting/entries/{id}/post:
+    post:
+      tags: [Accounting]
+      operationId: postJournalEntry
+      summary: Efetiva (`DRAFT -> POSTED`) um lançamento contábil em rascunho
+      description: Exige permissão `accounting.write`. Revalida equilíbrio das partidas e período contábil aberto (`409 ACCOUNTING_PERIOD_CLOSED`).
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/CompanyIdHeader"
+        - $ref: "#/components/parameters/BranchIdHeader"
+        - $ref: "#/components/parameters/RequestIdHeader"
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Lançamento contábil postado
+          headers:
+            Idempotency-Replayed:
+              $ref: "#/components/headers/IdempotencyReplayed"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JournalEntryDetailView"
+        "400":
+          $ref: "#/components/responses/BadRequestContext"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+
+  /accounting/entries/{id}/reverse:
+    post:
+      tags: [Accounting]
+      operationId: reverseJournalEntry
+      summary: Estorna lançamento `POSTED` criando lançamento inverso vinculado via `reverses_entry_id`
+      description: >
+        Exige permissão `accounting.write`.
+        Cria um novo lançamento com partidas invertidas (`reverses_entry_id = id`), efetiva-o (`POSTED`) em período aberto
+        e marca o lançamento original como `REVERSED`, preservando integralmente a imutabilidade contábil (`ADR-004`).
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/CompanyIdHeader"
+        - $ref: "#/components/parameters/BranchIdHeader"
+        - $ref: "#/components/parameters/RequestIdHeader"
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+        - name: id
+          in: path
+          required: true
+          description: UUID do lançamento contábil original (`status = POSTED`).
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReverseJournalEntryRequest"
+      responses:
+        "201":
+          description: Lançamento de estorno criado e postado (`reversesEntryId = id`)
+          headers:
+            Idempotency-Replayed:
+              $ref: "#/components/headers/IdempotencyReplayed"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JournalEntryDetailView"
+        "400":
+          $ref: "#/components/responses/BadRequestContext"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+
+  /accounting/periods:
+    get:
+      tags: [Accounting]
+      operationId: listAccountingPeriods
+      summary: Lista períodos contábeis registrados (`accounting_periods`) da empresa ativa
+      description: Exige permissão `accounting.read`. Ordenação decrescente por `(year DESC, month DESC)`.
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/CompanyIdHeader"
+        - $ref: "#/components/parameters/BranchIdHeader"
+        - $ref: "#/components/parameters/RequestIdHeader"
+        - name: year
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 2000
+            maximum: 2100
+        - name: status
+          in: query
+          required: false
+          schema:
+            $ref: "#/components/schemas/AccountingPeriodStatus"
+      responses:
+        "200":
+          description: Lista de períodos contábeis
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccountingPeriodListResponse"
+        "400":
+          $ref: "#/components/responses/BadRequestContext"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+
+  /accounting/periods/{year}/{month}/close:
+    post:
+      tags: [Accounting]
+      operationId: closeAccountingPeriod
+      summary: Fecha competência mensal (`CLOSED`), bloqueando novas postagens naquela data
+      description: >
+        Exige permissão `accounting.periods.manage` (expandida de `accounting.manage` em `RolePermissionsCatalog.expandEffectivePermissions`, fail-closed)
+        e acesso em nível de empresa/tenant (`requireCompanyScope()` + RLS `app.can_access_company`).
+        Rejeita fechamento se houver lançamentos `DRAFT` na competência (`409 ACCOUNTING_PERIOD_HAS_DRAFTS`)
+        ou se o período já estiver fechado (`409 ACCOUNTING_PERIOD_ALREADY_CLOSED`).
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/CompanyIdHeader"
+        - $ref: "#/components/parameters/BranchIdHeader"
+        - $ref: "#/components/parameters/RequestIdHeader"
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+        - name: year
+          in: path
+          required: true
+          schema:
+            type: integer
+            minimum: 2000
+            maximum: 2100
+        - name: month
+          in: path
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 12
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CloseAccountingPeriodRequest"
+      responses:
+        "200":
+          description: Período contábil fechado
+          headers:
+            Idempotency-Replayed:
+              $ref: "#/components/headers/IdempotencyReplayed"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccountingPeriodView"
+        "400":
+          $ref: "#/components/responses/BadRequestContext"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+
+  /accounting/periods/{year}/{month}/reopen:
+    post:
+      tags: [Accounting]
+      operationId: reopenAccountingPeriod
+      summary: Reabre formalmente competência fechada (`CLOSED -> REOPENED`) com justificativa auditada
+      description: Exige permissão `accounting.periods.manage` (expandida de `accounting.manage`, fail-closed) e acesso em nível de empresa/tenant (`requireCompanyScope()` + RLS `app.can_access_company`).
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/CompanyIdHeader"
+        - $ref: "#/components/parameters/BranchIdHeader"
+        - $ref: "#/components/parameters/RequestIdHeader"
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+        - name: year
+          in: path
+          required: true
+          schema:
+            type: integer
+            minimum: 2000
+            maximum: 2100
+        - name: month
+          in: path
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 12
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReopenAccountingPeriodRequest"
+      responses:
+        "200":
+          description: Período contábil reaberto e auditado
+          headers:
+            Idempotency-Replayed:
+              $ref: "#/components/headers/IdempotencyReplayed"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccountingPeriodView"
+        "400":
+          $ref: "#/components/responses/BadRequestContext"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+
+  # ===========================================================================
+  # Contabilização Automática — EPIC-07 / CLZ-021 (ADR-004 §4 / V11)
+  # ===========================================================================
+  /accounting/posting-settings:
+    get:
+      tags: [Accounting]
+      operationId: getAccountingPostingSettings
+      summary: "Consulta os parâmetros de contabilização automática (`accounting_posting_settings`) da empresa ativa"
+      description: "Exige permissão `accounting.read` (RLS `app.can_access_catalog(company_id, NULL)`). Retorna configuração padrão implícita (`autoPostingEnabled: false`, `regime: CASH`) se ainda não configurada."
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/CompanyIdHeader"
+        - $ref: "#/components/parameters/BranchIdHeader"
+        - $ref: "#/components/parameters/RequestIdHeader"
+      responses:
+        "200":
+          description: Parâmetros de contabilização automática da empresa ativa
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccountingPostingSettingsView"
+        "400":
+          $ref: "#/components/responses/BadRequestContext"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    put:
+      tags: [Accounting]
+      operationId: upsertAccountingPostingSettings
+      summary: "Cria ou atualiza os parâmetros de contabilização automática (`accounting_posting_settings`) da empresa ativa"
+      description: >
+        Exige permissão `accounting.write` (expandida de `accounting.manage`, fail-closed)
+        e acesso explícito em nível de empresa/tenant (`TenantContextHolder.requireCompanyScope()` -> `403 FORBIDDEN` para escopo `BRANCH`,
+        alinhado à RLS `app.can_access_company`).
+        Exige `Idempotency-Key`, retorna `Idempotency-Replayed` e grava `AuditTrailService`.
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/CompanyIdHeader"
+        - $ref: "#/components/parameters/BranchIdHeader"
+        - $ref: "#/components/parameters/RequestIdHeader"
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpsertAccountingPostingSettingsRequest"
+      responses:
+        "200":
+          description: Parâmetros de contabilização automática persistidos
+          headers:
+            Idempotency-Replayed:
+              $ref: "#/components/headers/IdempotencyReplayed"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccountingPostingSettingsView"
+        "400":
+          $ref: "#/components/responses/BadRequestContext"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+
+  # ===========================================================================
+  # Relatórios Contábeis Derivados — EPIC-07 / CLZ-022 (ADR-004 §2.2)
+  # ===========================================================================
+  /accounting/reports/trial-balance:
+    get:
+      tags: [Accounting]
+      operationId: getTrialBalanceReport
+      summary: "Balancete de Verificação agregado diretamente no PostgreSQL sobre lançamentos `POSTED` e `REVERSED`"
+      description: >
+        Exige permissão `accounting.read`.
+        Agrega `journal_entry_lines` pertencentes a `journal_entries` com `status IN ('POSTED', 'REVERSED')`
+        (excluindo exclusivamente `DRAFT`, conforme `ADR-004 §2.2`), retornando em `rows` apenas contas analíticas (`isPosting = true`).
+        Valida `toDate >= fromDate` (`422 INVALID_DATE_RANGE`).
+        Precedência de filial: se `X-Clareza-Branch-Id` e `?branchId` forem informados com UUIDs divergentes, retorna `400 INVALID_CONTEXT_SELECTION`;
+        `?branchId` é validado por `TenantContextHolder.assertCompanyAndBranchAccess` (`403` se não autorizado).
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/CompanyIdHeader"
+        - $ref: "#/components/parameters/BranchIdHeader"
+        - $ref: "#/components/parameters/RequestIdHeader"
+        - name: fromDate
+          in: query
+          required: true
+          schema:
+            type: string
+            format: date
+        - name: toDate
+          in: query
+          required: true
+          schema:
+            type: string
+            format: date
+        - name: branchId
+          in: query
+          required: false
+          description: "Filtro opcional de filial; se também enviado em `X-Clareza-Branch-Id` com UUID diferente, retorna `400 INVALID_CONTEXT_SELECTION`. Validado contra `assertCompanyAndBranchAccess` (`403`)."
+          schema:
+            type: string
+            format: uuid
+        - name: includeZeroBalance
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: false
+      responses:
+        "200":
+          description: Balancete de verificação calculado
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrialBalanceReportView"
+        "400":
+          $ref: "#/components/responses/BadRequestContext"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+
+  /accounting/reports/general-ledger:
+    get:
+      tags: [Accounting]
+      operationId: getGeneralLedgerReport
+      summary: "Razão Analítico de uma conta contábil analítica por período com paginação keyset `(entry_date ASC, entry_number ASC, line_number ASC, line_id ASC)`"
+      description: >
+        Exige permissão `accounting.read`.
+        Aceita exclusivamente contas analíticas (`isPosting = true`; conta sintética retorna `422 VALIDATION_ERROR` com `SYNTHETIC_ACCOUNT_NOT_ALLOWED`).
+        Considera exclusivamente lançamentos com `status IN ('POSTED', 'REVERSED')` (`ADR-004 §2.2`).
+        `totalDebit`, `totalCredit` e `closingBalance` referem-se sempre ao período completo `[fromDate, toDate]`;
+        `runningBalance` na página `N > 1` soma `openingBalance` + movimento acumulado das páginas anteriores `[fromDate .. cursor]`.
+        Precedência de filial: conflito entre `X-Clareza-Branch-Id` e `?branchId` retorna `400 INVALID_CONTEXT_SELECTION`;
+        `?branchId` é validado por `assertCompanyAndBranchAccess` (`403`) e o `effectiveBranchId` é vinculado ao `BoundCursorCodec.CursorScope`.
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/CompanyIdHeader"
+        - $ref: "#/components/parameters/BranchIdHeader"
+        - $ref: "#/components/parameters/RequestIdHeader"
+        - name: accountId
+          in: query
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: fromDate
+          in: query
+          required: true
+          schema:
+            type: string
+            format: date
+        - name: toDate
+          in: query
+          required: true
+          schema:
+            type: string
+            format: date
+        - name: branchId
+          in: query
+          required: false
+          description: "Filtro opcional de filial; conflito com `X-Clareza-Branch-Id` retorna `400 INVALID_CONTEXT_SELECTION`; validado com `assertCompanyAndBranchAccess` (`403`) e vinculado ao cursor."
+          schema:
+            type: string
+            format: uuid
+        - $ref: "#/components/parameters/CursorQuery"
+        - $ref: "#/components/parameters/LimitQuery"
+      responses:
+        "200":
+          description: Razão analítico da conta no período
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GeneralLedgerReportView"
+        "400":
+          $ref: "#/components/responses/BadRequestContext"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+
+  /accounting/reports/dre:
+    get:
+      tags: [Accounting]
+      operationId: getDreReport
+      summary: "DRE derivada em tempo real por `dre_group` com rastreabilidade (`journalEntryIds`) e `dataSource`"
+      description: >
+        Exige permissão `accounting.read`.
+        Agrega `journal_entry_lines` unida a `accounts` (`dre_group IS NOT NULL`) sobre `journal_entries` com `status IN ('POSTED', 'REVERSED')`
+        aplicando estritamente a tabela canônica de sinais de `ADR-004 §2.2`.
+        `netMarginPercent` usa `BigDecimal` escala `4` (`RoundingMode.HALF_UP`) e retorna `null` quando `netRevenue <= 0.0000`.
+        Precedência de filial: conflito entre `X-Clareza-Branch-Id` e `?branchId` retorna `400 INVALID_CONTEXT_SELECTION`;
+        `?branchId` é validado por `assertCompanyAndBranchAccess` (`403`).
+        Nunca retorna números demonstrativos fictícios: quando não há lançamentos efetivados no período em contas com `dre_group`, retorna valores `0.0000` e `dataSource: "EMPTY_NO_POSTINGS"`.
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/CompanyIdHeader"
+        - $ref: "#/components/parameters/BranchIdHeader"
+        - $ref: "#/components/parameters/RequestIdHeader"
+        - name: fromDate
+          in: query
+          required: true
+          schema:
+            type: string
+            format: date
+        - name: toDate
+          in: query
+          required: true
+          schema:
+            type: string
+            format: date
+        - name: branchId
+          in: query
+          required: false
+          description: "Filtro opcional de filial; conflito com `X-Clareza-Branch-Id` retorna `400 INVALID_CONTEXT_SELECTION`; validado com `assertCompanyAndBranchAccess` (`403`)."
+          schema:
+            type: string
+            format: uuid
+        - name: includeEntryIds
+          in: query
+          required: false
+          description: "Quando `true` (padrão), inclui `journalEntryIds` em cada conta e rubrica para drill-down na UI."
+          schema:
+            type: boolean
+            default: true
+      responses:
+        "200":
+          description: DRE calculada a partir do livro razão
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DreReportView"
+        "400":
+          $ref: "#/components/responses/BadRequestContext"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
