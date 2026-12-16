@@ -33,7 +33,19 @@ public class ClarezaMetrics {
             "accounting.entry.reverse",
             "accounting.period.close",
             "accounting.period.reopen",
-            "accounting.posting_settings.upsert"
+            "accounting.posting_settings.upsert",
+            "iam.company.create",
+            "iam.company.update",
+            "iam.branch.create",
+            "iam.branch.update",
+            "iam.user.create",
+            "iam.user.update",
+            "iam.user.reset_password",
+            "iam.membership.create",
+            "iam.membership.update",
+            "iam.session.revoke",
+            "iam.me.password.change",
+            "iam.me.session.revoke"
     );
 
     private final MeterRegistry meterRegistry;

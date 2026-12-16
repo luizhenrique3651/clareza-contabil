@@ -115,6 +115,12 @@ public class AuthService {
                     row.userId().toString()
             );
 
+            jdbcTemplate.update(
+                    "UPDATE users SET last_login_at = now() WHERE tenant_id = ? AND id = ?",
+                    row.tenantId(),
+                    row.userId()
+            );
+
             byte[] tokenBytes = new byte[32];
             SECURE_RANDOM.nextBytes(tokenBytes);
             String rawToken = Base64.getUrlEncoder().withoutPadding().encodeToString(tokenBytes);

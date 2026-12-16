@@ -15,6 +15,7 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
@@ -46,11 +47,28 @@ public class AuditTrailService {
             Object beforeData,
             Object afterData
     ) {
+        return recordAuditLogWithRedactedFields(
+                action, entityType, entityId, branchId, beforeData, afterData, List.of()
+        );
+    }
+
+    public UUID recordAuditLogWithRedactedFields(
+            String action,
+            String entityType,
+            UUID entityId,
+            UUID branchId,
+            Object beforeData,
+            Object afterData,
+            List<String> redactedFields
+    ) {
         AuthenticatedTenantContext context = TenantContextHolder.getRequiredContext();
         UUID auditId = UUID.randomUUID();
         UUID effectiveBranchId = branchId != null ? branchId : context.activeBranchId();
         String beforeJson = beforeData == null ? null : toJson(beforeData);
         String afterJson = afterData == null ? null : toJson(afterData);
+        String[] redactedArray = (redactedFields == null || redactedFields.isEmpty())
+                ? new String[0]
+                : redactedFields.toArray(String[]::new);
 
         Map<String, Object> metadataMap = new LinkedHashMap<>();
         metadataMap.put("requestId", context.requestId());
@@ -77,8 +95,8 @@ public class AuditTrailService {
                 INSERT INTO audit_logs (
                     id, tenant_id, company_id, branch_id, actor_user_id, session_id,
                     action, entity_type, entity_id, before_data, after_data,
-                    metadata, integrity_hash
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?::jsonb, ?::jsonb, ?)
+                    metadata, redacted_fields, integrity_hash
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?::jsonb, ?::jsonb, ?, ?)
                 """,
                 auditId,
                 context.tenantId(),
@@ -92,6 +110,7 @@ public class AuditTrailService {
                 beforeJson,
                 afterJson,
                 metadataJson,
+                redactedArray,
                 integrityHash
         );
 
@@ -99,7 +118,8 @@ public class AuditTrailService {
     }
 
     /**
-     * Registra evento de autenticação (AUTH_LOGIN / AUTH_LOGOUT) com escopo tenant+usuário sem exigir company_id.
+     * Registra evento de autenticação ou autoatendimento de conta (AUTH_LOGIN / AUTH_LOGOUT / /me/password / /me/sessions)
+     * com escopo tenant+usuário sem exigir company_id/branch_id.
      */
     public UUID recordAuthAuditLog(
             UUID tenantId,
@@ -112,8 +132,30 @@ public class AuditTrailService {
             String userAgent,
             String requestId
     ) {
+        return recordAuthAuditLog(
+                tenantId, actorUserId, sessionId, action, "user_session",
+                entityId, afterData, List.of(), ipHash, userAgent, requestId
+        );
+    }
+
+    public UUID recordAuthAuditLog(
+            UUID tenantId,
+            UUID actorUserId,
+            UUID sessionId,
+            String action,
+            String entityType,
+            UUID entityId,
+            Object afterData,
+            List<String> redactedFields,
+            String ipHash,
+            String userAgent,
+            String requestId
+    ) {
         UUID auditId = UUID.randomUUID();
         String afterJson = afterData == null ? null : toJson(afterData);
+        String[] redactedArray = (redactedFields == null || redactedFields.isEmpty())
+                ? new String[0]
+                : redactedFields.toArray(String[]::new);
         Map<String, Object> metadataMap = new LinkedHashMap<>();
         metadataMap.put("requestId", requestId);
         String metadataJson = toJson(metadataMap);
@@ -124,7 +166,7 @@ public class AuditTrailService {
                 null,
                 actorUserId,
                 action,
-                "user_session",
+                entityType,
                 entityId != null ? entityId.toString() : null,
                 null,
                 afterJson,
@@ -136,17 +178,19 @@ public class AuditTrailService {
                 INSERT INTO audit_logs (
                     id, tenant_id, company_id, branch_id, actor_user_id, session_id,
                     action, entity_type, entity_id, before_data, after_data,
-                    metadata, ip_hash, user_agent, integrity_hash
-                ) VALUES (?, ?, NULL, NULL, ?, ?, ?, 'user_session', ?, NULL, ?::jsonb, ?::jsonb, ?, ?, ?)
+                    metadata, redacted_fields, ip_hash, user_agent, integrity_hash
+                ) VALUES (?, ?, NULL, NULL, ?, ?, ?, ?, ?, NULL, ?::jsonb, ?::jsonb, ?, ?, ?, ?)
                 """,
                 auditId,
                 tenantId,
                 actorUserId,
                 sessionId,
                 action,
+                entityType,
                 entityId,
                 afterJson,
                 metadataJson,
+                redactedArray,
                 ipHash,
                 userAgent,
                 integrityHash

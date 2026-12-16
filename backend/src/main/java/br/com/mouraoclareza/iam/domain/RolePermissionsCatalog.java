@@ -33,6 +33,9 @@ public final class RolePermissionsCatalog {
             "accounting.read",
             "accounting.write",
             "accounting.periods.manage",
+            "users.manage",
+            "permissions.manage",
+            "companies.manage",
             "audit.read"
     );
 

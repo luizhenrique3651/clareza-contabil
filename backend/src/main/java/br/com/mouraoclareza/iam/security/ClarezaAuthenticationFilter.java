@@ -39,6 +39,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.regex.Pattern;
 
 /**
  * Filtro de autenticação e resolução de contexto multi-tenant:
@@ -52,6 +53,7 @@ import java.util.UUID;
 public class ClarezaAuthenticationFilter extends OncePerRequestFilter {
 
     public static final String SESSION_COOKIE_NAME = "clareza_session";
+    public static final String CURRENT_SESSION_ID_ATTR = "clareza.sessionId";
     public static final String TEST_EMAIL_HEADER = "X-Clareza-Verified-User-Email";
     public static final String OAI_EMAIL_HEADER = "oai-authenticated-user-email";
     public static final String IDENTITY_SUMMARY_REQUEST_ATTR = "clareza.identitySummary";
@@ -81,6 +83,10 @@ public class ClarezaAuthenticationFilter extends OncePerRequestFilter {
         this.allowHeaderIdentityFallback = allowTestEmailHeader || allowHeaderFallback;
     }
 
+    private static final Pattern ME_SESSION_REVOKE_URI_PATTERN = Pattern.compile(
+            "^/api/v1/me/sessions/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}/revoke$"
+    );
+
     private static final Set<String> PUBLIC_ACTUATOR_EXACT_PATHS = Set.of(
             "/actuator/health",
             "/actuator/health/liveness",
@@ -107,8 +113,12 @@ public class ClarezaAuthenticationFilter extends OncePerRequestFilter {
             FilterChain filterChain
     ) throws ServletException, IOException {
         try {
-            String verifiedEmail = resolveVerifiedEmail(request);
-            if (verifiedEmail != null) {
+            SessionIdentity identity = resolveIdentity(request);
+            if (identity != null) {
+                String verifiedEmail = identity.email();
+                if (identity.sessionId() != null) {
+                    request.setAttribute(CURRENT_SESSION_ID_ATTR, identity.sessionId());
+                }
                 UUID tenantId = parseOptionalUuid(request.getHeader("X-Clareza-Tenant-Id"), "X-Clareza-Tenant-Id");
                 UUID companyId = parseOptionalUuid(request.getHeader("X-Clareza-Company-Id"), "X-Clareza-Company-Id");
                 UUID branchId = parseOptionalUuid(request.getHeader("X-Clareza-Branch-Id"), "X-Clareza-Branch-Id");
@@ -121,7 +131,11 @@ public class ClarezaAuthenticationFilter extends OncePerRequestFilter {
                 request.setAttribute(IDENTITY_SUMMARY_REQUEST_ATTR, summary);
 
                 String uri = request.getRequestURI();
-                boolean allowWithoutBranch = "/api/v1/me".equals(uri) || "/api/v1/auth/logout".equals(uri);
+                boolean allowWithoutBranch = "/api/v1/me".equals(uri)
+                        || "/api/v1/auth/logout".equals(uri)
+                        || "/api/v1/me/password".equals(uri)
+                        || "/api/v1/me/sessions".equals(uri)
+                        || (uri != null && ME_SESSION_REVOKE_URI_PATTERN.matcher(uri).matches());
                 String requestId = resolveRequestId(request);
                 AuthenticatedTenantContext tenantContext = directoryService.toAuthenticatedContext(
                         summary,
@@ -178,13 +192,13 @@ public class ClarezaAuthenticationFilter extends OncePerRequestFilter {
         }
     }
 
-    private String resolveVerifiedEmail(HttpServletRequest request) {
+    private SessionIdentity resolveIdentity(HttpServletRequest request) {
         String sessionToken = extractSessionToken(request);
         if (sessionToken != null && !sessionToken.isBlank()) {
             String tokenHash = sha256Hex(sessionToken.trim());
-            List<String> emails = resolveSessionEmailsUnderClarityApp(tokenHash);
-            if (!emails.isEmpty()) {
-                return emails.getFirst();
+            List<SessionIdentity> identities = resolveSessionIdentitiesUnderClarityApp(tokenHash);
+            if (!identities.isEmpty()) {
+                return identities.getFirst();
             }
         }
 
@@ -194,30 +208,39 @@ public class ClarezaAuthenticationFilter extends OncePerRequestFilter {
                 testEmail = request.getHeader(OAI_EMAIL_HEADER);
             }
             if (testEmail != null && !testEmail.isBlank()) {
-                return IdentityAccessDirectoryService.normalizeEmail(testEmail);
+                return new SessionIdentity(null, IdentityAccessDirectoryService.normalizeEmail(testEmail));
             }
         }
 
         return null;
     }
 
-    private List<String> resolveSessionEmailsUnderClarityApp(String tokenHash) {
+    private List<SessionIdentity> resolveSessionIdentitiesUnderClarityApp(String tokenHash) {
         if (transactionTemplate != null) {
-            List<String> resolved = transactionTemplate.execute(status -> {
+            List<SessionIdentity> resolved = transactionTemplate.execute(status -> {
                 jdbcTemplate.execute("SET LOCAL ROLE clarity_app");
                 return jdbcTemplate.query(
-                        "SELECT email FROM app.resolve_session_token(?)",
-                        (rs, rowNum) -> rs.getString("email"),
+                        "SELECT session_id, email FROM app.resolve_session_token(?)",
+                        (rs, rowNum) -> new SessionIdentity(
+                                rs.getObject("session_id", UUID.class),
+                                rs.getString("email")
+                        ),
                         tokenHash
                 );
             });
             return resolved == null ? List.of() : resolved;
         }
         return jdbcTemplate.query(
-                "SELECT email FROM app.resolve_session_token(?)",
-                (rs, rowNum) -> rs.getString("email"),
+                "SELECT session_id, email FROM app.resolve_session_token(?)",
+                (rs, rowNum) -> new SessionIdentity(
+                        rs.getObject("session_id", UUID.class),
+                        rs.getString("email")
+                ),
                 tokenHash
         );
+    }
+
+    private record SessionIdentity(UUID sessionId, String email) {
     }
 
     public static String extractSessionToken(HttpServletRequest request) {

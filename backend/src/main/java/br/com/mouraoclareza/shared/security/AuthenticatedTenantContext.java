@@ -62,6 +62,9 @@ public record AuthenticatedTenantContext(
             Map.entry("accounting.read", Set.of("accounting.view", "accounting.manage")),
             Map.entry("accounting.write", Set.of("accounting.manage")),
             Map.entry("accounting.periods.manage", Set.of("accounting.manage")),
+            Map.entry("users.manage", Set.of()),
+            Map.entry("permissions.manage", Set.of()),
+            Map.entry("companies.manage", Set.of()),
             Map.entry("audit.read", Set.of("audit.view"))
     );
 
