@@ -38,20 +38,20 @@ O repositório segue **Spec-Driven Development (SDD)**, estruturado como um **Mo
 clareza-contabil/
 ├── specs/                        # Fonte de verdade das especificações (Spec-Driven Development)
 │   ├── openapi/                  # Contrato formal OpenAPI 3.1 (clareza-api-v1.yaml)
-│   ├── adr/                      # Architecture Decision Records individuais (ADR-001 a ADR-008)
+│   ├── adr/                      # Architecture Decision Records individuais (ADR-001 a ADR-009)
 │   └── features/                 # Especificações comportamentais BDD / Gherkin (pt-BR)
 ├── backend/                      # Backend Java 21 LTS + Spring Boot 3.3 + Maven + Dockerfile
 │   ├── src/main/java/br/com/mouraoclareza/
 │   │   ├── shared/               # Shared Kernel (Money, DomainIds, RLS, Idempotência, Auditoria, Cursores, Observabilidade, RFC 9457)
-│   │   ├── iam/                  # Identidade, Login/Logout (BCrypt + user_sessions), RBAC e /api/v1/me
+│   │   ├── iam/                  # Identidade, Login/Logout, Administração IAM (Empresas, Filiais, Usuários, Papéis, Memberships, Sessões) e /api/v1/me
 │   │   ├── financial/            # Catálogos, Contas a Pagar/Receber, Baixas, Cancelamentos e Eventos
 │   │   ├── reconciliation/       # Contas Bancárias, Importação OFX/CSV e Conciliação
 │   │   └── accounting/           # Motor Contábil de Partidas Dobradas (Plano de Contas, Diário, Regras, Razão, Balancete, DRE)
 │   └── src/main/resources/
-│       └── db/migration/         # Migrações SQL Flyway (V1__init.sql até V12__auth_login_credentials_lookup.sql)
+│       └── db/migration/         # Migrações SQL Flyway (V1__init.sql até V13__iam_administration_controls.sql)
 ├── frontend/                     # Frontend React 19 + Vite 6 + TypeScript 5 + TanStack Query + Dockerfile/Nginx
 │   └── src/
-│       ├── features/             # Módulos de negócio (auth, context-selector, financial, reconciliation, accounting)
+│       ├── features/             # Módulos de negócio (auth, context-selector, financial, reconciliation, accounting, iam)
 │       ├── shared/api/           # Cliente HTTP tipado com suporte a RFC 9457, Retry-After (429) e cabeçalhos X-Clareza-*
 │       └── styles/               # Design System Mourão Clareza (Marinho, Dourado e Marfim)
 ├── scripts/                      # Scripts operacionais de teste/seed local (bloqueados em produção)
@@ -70,7 +70,7 @@ clareza-contabil/
 - **[`docs/PLANO_REFATORACAO_JAVA_REACT_SDD.md`](./docs/PLANO_REFATORACAO_JAVA_REACT_SDD.md):** Plano mestre de engenharia contendo as 4 Iniciativas, 8 Épicos (`EPIC-01` a `EPIC-08`), 12 Sprints e 25 Tasks (`CLZ-001` a `CLZ-025`).
 - **[`docs/ROADMAP_MASTER.md`](./docs/ROADMAP_MASTER.md):** Quadro de acompanhamento do progresso por Épico/Sprint e Task ativa.
 - **[`docs/CHECKLIST_CUTOVER_CLZ025.md`](./docs/CHECKLIST_CUTOVER_CLZ025.md):** Runbook de Go/No-Go, janela de cutover e rollback seguro.
-- **[`docs/DECISOES_ARQUITETURAIS.md`](./docs/DECISOES_ARQUITETURAIS.md):** Índice Roteador apontando para os 8 ADRs em [`specs/adr/`](./specs/adr):
+- **[`docs/DECISOES_ARQUITETURAIS.md`](./docs/DECISOES_ARQUITETURAIS.md):** Índice Roteador apontando para os 9 ADRs em [`specs/adr/`](./specs/adr):
   - [`ADR-001`](./specs/adr/ADR-001-java21-spring-modulith-hexagonal.md) — Java 21, Spring Boot e Arquitetura Hexagonal Modular
   - [`ADR-002`](./specs/adr/ADR-002-postgresql-rls-transaction-propagation.md) — PostgreSQL RLS e Propagação Transacional de Contexto
   - [`ADR-003`](./specs/adr/ADR-003-oauth2-jwt-and-persisted-sessions.md) — OAuth2/JWT e Sessões Persistidas (`user_sessions`)
@@ -79,6 +79,7 @@ clareza-contabil/
   - [`ADR-006`](./specs/adr/ADR-006-idempotency-audit-and-bound-cursors.md) — Idempotência, Auditoria Imutável, Cursores e RFC 9457
   - [`ADR-007`](./specs/adr/ADR-007-react19-frontend-and-context-safety.md) — Frontend React 19, Prevenção de Corrida e *Zero-Trust*
   - [`ADR-008`](./specs/adr/ADR-008-observability-hardening-and-cutover.md) — Observabilidade JSON Zero-PII, Hardening HTTP/Rate Limit e Cutover
+  - [`ADR-009`](./specs/adr/ADR-009-iam-administration-and-session-lifecycle.md) — Gestão IAM, Multiempresa, Usuários, Papéis, Memberships, Senhas e Ciclo de Sessões (`V13`)
 
 ---
 
@@ -90,7 +91,7 @@ clareza-contabil/
 
 ### Opção A — Teste Local Rápido (1 Comando, Zero `.env`, Usuário Demo Automático)
 
-Ideal para qualquer pessoa testar a aplicação completa localmente com **banco de dados de teste isolado** (`clarity_demo`, volume `clareza_pgdata_demo`), migrations Flyway `V1`–`V12` aplicadas automaticamente e **usuário demo pré-provisionado** (sem precisar criar `.env` nem rodar seed manual):
+Ideal para qualquer pessoa testar a aplicação completa localmente com **banco de dados de teste isolado** (`clarity_demo`, volume `clareza_pgdata_demo`), migrations Flyway `V1`–`V13` aplicadas automaticamente e **usuário demo pré-provisionado** (sem precisar criar `.env` nem rodar seed manual):
 
 ```bash
 docker compose -f docker-compose.demo.yml up --build -d
@@ -100,7 +101,7 @@ docker compose -f docker-compose.demo.yml up --build -d
 - **Login Demo (uso estritamente local):**
   - **E-mail:** `demo@clareza.local`
   - **Senha:** `Clareza@Demo2026`
-  - **Contexto:** `Usuário Demo` (`company_admin` em **Grupo Horizonte (Fictício)** / **Horizonte Demo** / **Matriz Manaus**, com acesso completo a Financeiro, Conciliação Bancária e Contabilidade).
+  - **Contexto:** `Usuário Demo` (escopo `TENANT` / `company_admin` em **Grupo Horizonte (Fictício)** / **Horizonte Demo** / **Matriz Manaus**, com acesso completo a Financeiro, Conciliação Bancária, Contabilidade, Administração IAM e Minha Conta).
 - **Customizar portas (opcional):**
   ```bash
   CLAREZA_DEMO_HTTP_PORT=8090 CLAREZA_DEMO_DB_PORT=5434 docker compose -f docker-compose.demo.yml up --build -d
@@ -140,7 +141,7 @@ docker compose up --build -d
 ### Opção D — Executar Testes Automatizados (Host)
 
 ```bash
-# Backend: JUnit 5 + Testcontainers PostgreSQL 16 + Flyway V1–V12 + HexagonalArchitectureTest
+# Backend: JUnit 5 + Testcontainers PostgreSQL 16 + Flyway V1–V13 + HexagonalArchitectureTest
 mvn -f backend/pom.xml test
 
 # Frontend: TypeScript, Vitest + Testing Library e build de produção

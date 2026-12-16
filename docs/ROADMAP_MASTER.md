@@ -17,11 +17,12 @@ Este documento governa a ordem de execução das Sprints, Épicos e Tasks da ref
 | **INIT-02 / EPIC-05:** Importação Bancária OFX/CSV (`bank_imports`/`bank_transactions`) & Conciliação (`bank_reconciliation_groups`/`items`/`reversals` — `V7`) | Sprints 5–6 | `CLZ-015`, `CLZ-016`, `CLZ-017` | `APROVADA` | `AUTO_ADVANCE: true` |
 | **INIT-03 / EPIC-06:** Frontend React 19 Completo (Design System, Workspace Financeiro & Conciliação + Hardening AP/AR & `V9`) | Sprint 7 | `CLZ-018`, `CLZ-019` | `APROVADA` | `AUTO_ADVANCE: true` |
 | **INIT-04 / EPIC-07:** Motor Contábil de Partidas Dobradas (Fase 4 — Diário (`journal_entries`/`journal_entry_lines`), Plano de Contas (`accounts`), Períodos (`accounting_periods`), Integração Automática (`V11`), Razão, Balancete, DRE) | Sprints 8–10 | `CLZ-020`, `CLZ-021`, `CLZ-022` | `APROVADA` | `AUTO_ADVANCE: true` |
-| **INIT-04 / EPIC-08:** Hardening, Observabilidade, Cutover & Descomissionamento do Legado (`ADR-008`) | Sprints 11–12 | `CLZ-023`, `CLZ-024`, `CLZ-025` | `ATIVA` | Requer validação final |
+| **INIT-04 / EPIC-08:** Hardening, Observabilidade, Cutover & Descomissionamento do Legado (`ADR-008`) | Sprints 11–12 | `CLZ-023`, `CLZ-024`, `CLZ-025` | `ATIVA` | Requer validação final (`CLZ-025`) |
+| **INIT-05 / EPIC-09:** Gestão IAM, Multiempresa, Usuários, Papéis & Sessões (`V13` / `ADR-009`) | Sprints 13–14 | `CLZ-026`, `CLZ-027`, `CLZ-028` | `APROVADA` | `AUTO_ADVANCE: true` |
 
 ---
 
-## Progresso Detalhado por Task (`CLZ-001` a `CLZ-025` + `FIX-01` a `FIX-07`)
+## Progresso Detalhado por Task (`CLZ-001` a `CLZ-028` + `FIX-01` a `FIX-07`)
 
 - [x] **`CLZ-001`** — Bootstrap do Monorepo SDD (`specs/`, `backend/`, `frontend/`, `legacy/`)
 - [x] **`CLZ-002`** — Portabilidade das Migrations SQL (`V1` a `V7`) + `V8__user_sessions_and_auth_hardening.sql` (incluindo `app.resolve_session_token` `SECURITY DEFINER`) no Flyway
@@ -45,16 +46,20 @@ Este documento governa a ordem de execução das Sprints, Épicos e Tasks da ref
 - [x] **`CLZ-020`** — Motor Contábil de Partidas Dobradas (`V10__accounting_periods_and_controls.sql` sobre `journal_entries`/`journal_entry_lines` de `V1`, `accounts`, `accounting_periods`, advisory lock de período, `requireCompanyScope()`, `33/33` Maven/Testcontainers + `24/24` Vitest — `ADR-004`)
 - [x] **`CLZ-021`** — Integração de Eventos Financeiros/Conciliação com Lançamentos Contábeis e Estornos (`V11__accounting_posting_rules.sql`, `GET/PUT /accounting/posting-settings`, `source_type`/`source_id`, `reverses_entry_id`, `37/37` Maven/Testcontainers — `ADR-004 §4`)
 - [x] **`CLZ-022`** — Relatórios Contábeis Derivados em SQL (Balancete de Verificação, Razão Analítico keyset e DRE com drill-down sobre `POSTED`/`REVERSED`) no Backend e Frontend (`37/37` Maven + `28/28` Vitest)
-- [x] **`CLZ-023`** — Observabilidade Estruturada JSON sem PII (`RequestCorrelationFilter.REQUEST_ID_ATTR`, `MDC`), Métricas Micrometer de baixa cardinalidade e Health Checks Profundos (`PostgreSqlRlsReadinessHealthIndicator`, `show-details: never`, `hasAuthority("audit.read")` — `40/40` Maven + `30/30` Vitest — `ADR-008 §2`)
-- [x] **`CLZ-024`** — Hardening HTTP (`CSP`, `HSTS`, CORS estrito, `SecurityConfigurationGuard`, Rate Limiting em 2 estágios `429 RATE_LIMIT_EXCEEDED`) e Bateria Final de Testes de Segurança, Multi-Tenant e Concorrência (`40/40` Maven/Testcontainers `V1`–`V11`, `0` skipped + `30/30` Vitest em 9 arquivos — `ADR-008 §3`)
-- [ ] **`CLZ-025` (ÚNICA TASK RESTANTE — aguarda validação final humana)** — Cutover Final e Arquivamento/Descomissionamento Definitivo do Legado ([`CHECKLIST_CUTOVER_CLZ025.md`](./CHECKLIST_CUTOVER_CLZ025.md) / `ADR-008 §4`)
+- [x] **`CLZ-023`** — Observabilidade Estruturada JSON sem PII (`RequestCorrelationFilter.REQUEST_ID_ATTR`, `MDC`), Métricas Micrometer de baixa cardinalidade e Health Checks Profundos (`PostgreSqlRlsReadinessHealthIndicator`, `show-details: never`, `hasAuthority("audit.read")` — `ADR-008 §2`)
+- [x] **`CLZ-024`** — Hardening HTTP (`CSP`, `HSTS`, CORS estrito, `SecurityConfigurationGuard`, Rate Limiting em 2 estágios `429 RATE_LIMIT_EXCEEDED`) e Bateria Final de Testes de Segurança, Multi-Tenant e Concorrência (`41/41` Maven/Testcontainers `V1`–`V12`, `0` skipped + `33/33` Vitest — `ADR-008 §3`)
+- [x] **Extras concluídos em `main` (`14bdb94`)** — Autenticação real por senha (`V12__auth_login_credentials_lookup.sql`, `POST /api/v1/auth/login` e `/logout`, BCrypt + `HttpOnly user_sessions`, `LoginPage.tsx`, OpenAPI `33` paths / `43` ops / `81` schemas) + Stack Docker `ADR-008` (`backend/Dockerfile`, `frontend/Dockerfile`, `nginx.conf`, `docker-compose.yml` prod, `docker-compose.dev.yml` `--profile demo`, `docker-compose.demo.yml` zero-`.env`, `scripts/seed-*`, `.env.example` e `README.md`)
+- [ ] **`CLZ-025` (ÚNICA TASK RESTANTE — `27/28`, aguarda validação final humana)** — Cutover Final e Arquivamento/Descomissionamento Definitivo do Legado ([`CHECKLIST_CUTOVER_CLZ025.md`](./CHECKLIST_CUTOVER_CLZ025.md) / `ADR-008 §4`)
+- [x] **`CLZ-026` (`EPIC-09` — `APROVADA`, `V13` / `ADR-009`)** — Empresas (`companies`), Filiais (`branches`), Catálogo de Papéis (`roles`) e Hardening `V13__iam_administration_controls.sql` (RLS sem recursão com `users.manage`/`companies.manage`, sync `users -> auth_identities`, guarda última empresa ativa, `REVOKE DELETE` físico, allowlist `ClarezaMetrics` e `ON CONFLICT DO UPDATE` em `seed-demo-user.sql`)
+- [x] **`CLZ-027` (`EPIC-09` — `APROVADA`, `ADR-009` + OpenAPI `v1.2.0` `48` paths / `62` ops / `110` schemas)** — Usuários (`users`), Memberships (`memberships`), Troca/Reset de Senha (`<= 72` bytes UTF-8 BCrypt, `currentPassword` dentro de `IdempotencyExecutor`) e Sessões Ativas (`/me/password`, `/me/sessions`, `/iam/sessions`, `allowWithoutBranch`, `last_login_at`, anti-escalonamento, anti-lockout concorrente `LAST_ADMIN_PROTECTED` e Zero-PII — `44/44` Maven/Testcontainers PASS)
+- [x] **`CLZ-028` (`EPIC-09` — `APROVADA`, `ADR-009` + `ADR-007`)** — Workspace de Administração IAM (Empresas/Filiais, Usuários & Memberships, Papéis e Sessões) + Painel Minha Conta no Frontend React 19 (*Zero-Trust* no `localStorage`, `37/37` Vitest PASS, `typecheck` e `vite build` OK)
 
 ---
 
-## Regras Arquiteturais de Ouro para as Próximas Tasks (`CLZ-018` a `CLZ-025`)
+## Regras Arquiteturais de Ouro (`V1` a `V13`)
 
-1. **Alinhamento 100% com o Schema SQL Real (`V1` a `V11`):**
-   - **Proibido inventar tabelas paralelas.** Todas as queries devem reutilizar exclusivamente o schema Flyway aplicado (`V1`–`V11`), incluindo `journal_entries` e `journal_entry_lines` (`V1`), `accounts` e `accounting_periods` (`V10`) e `accounting_posting_settings` + `accounting_account_id` (`V11`), conforme [`ADR-004`](../specs/adr/ADR-004-accounting-engine-double-entry.md).
+1. **Alinhamento 100% com o Schema SQL Real (`V1` a `V13`):**
+   - **Proibido inventar tabelas paralelas.** Todas as queries devem reutilizar exclusivamente o schema Flyway aplicado (`V1`–`V13`), incluindo `tenants`, `companies`, `branches`, `users`, `auth_identities`, `roles`, `permissions`, `role_permissions`, `memberships`, `user_sessions` (`V1`/`V2`/`V8`/`V9`/`V12`/`V13`), `journal_entries` e `journal_entry_lines` (`V1`), `accounts` e `accounting_periods` (`V10`) e `accounting_posting_settings` + `accounting_account_id` (`V11`), conforme [`ADR-004`](../specs/adr/ADR-004-accounting-engine-double-entry.md) e [`ADR-009`](../specs/adr/ADR-009-iam-administration-and-session-lifecycle.md).
 2. **Projeções Governadas por Eventos Append-Only:**
    - Respeitar sempre as triggers de guarda de projeção (`pg_trigger_depth()`) do PostgreSQL.
 3. **Paginação Keyset e Agregação no Banco:**

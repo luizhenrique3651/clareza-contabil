@@ -1,12 +1,13 @@
 openapi: 3.1.0
 info:
   title: Mourão Clareza Contábil e Financeira API
-  version: 1.1.0
+  version: 1.2.0
   description: >
     Contrato formal Spec-Driven Development (SDD) da API v1 do Mourão Clareza Contábil e Financeira.
-    Alinhado 100% aos controllers Java 21 / Spring Boot 3.3 (`MeController`, `FinancialCatalogsController`,
-    `FinancialRecordsController`, `BankReconciliationController`) e ao contrato fechado de `EPIC-07 / CLZ-020`
-    (Motor Contábil de Partidas Dobradas conforme `ADR-004`).
+    Alinhado 100% aos controllers Java 21 / Spring Boot 3.3 (`AuthController`, `MeController`,
+    `FinancialCatalogsController`, `FinancialRecordsController`, `BankReconciliationController`,
+    `AccountingController`) e aos contratos fechados de `EPIC-07` (`ADR-004`) e `EPIC-09` (`ADR-009` —
+    Administração IAM, Multiempresa, Usuários, Papéis, Memberships e Ciclo de Vida de Sessões).
 
     Invariantes globais:
     - Autenticação obrigatória via `Authorization: Bearer <session_token>` ou cookie `clareza_session` (`app.resolve_session_token`).
@@ -15,8 +16,8 @@ info:
     - Respostas diretas sem envelope `{ data, meta }`; listagens paginadas retornam `{ items, pageInfo }`
       com cursores vinculados ao escopo (`BoundCursorCodec`).
     - Precisão decimal exata (`NUMERIC(19,4)`) serializada como string canônica com 4 casas decimais (`"1500.2500"`).
-    - Todas as mutações `POST` exigem `Idempotency-Key` (`^[A-Za-z0-9._:-]{8,128}$`) e retornam o cabeçalho
-      `Idempotency-Replayed: true|false`.
+    - Todas as mutações de negócio (`POST`, `PUT`, `PATCH`, exceto `/auth/login` e `/auth/logout`) exigem `Idempotency-Key`
+      (`^[A-Za-z0-9._:-]{8,128}$`) e retornam o cabeçalho `Idempotency-Replayed: true|false`.
     - Erros padronizados em RFC 9457 (`application/problem+json`, `type: https://clareza.example/problems/<codigo-kebab>`).
 
 servers:
@@ -29,7 +30,9 @@ security:
 
 tags:
   - name: IAM
-    description: Identidade autenticada e resolução de contexto multi-tenant/empresa/filial
+    description: Identidade autenticada, autoatendimento de senha/sessões e resolução de contexto multi-tenant/empresa/filial
+  - name: IAMAdmin
+    description: Administração IAM multiempresa (`CLZ-026` e `CLZ-027` — Empresas, Filiais, Papéis, Usuários, Memberships e Sessões conforme `ADR-009`)
   - name: FinancialCatalogs
     description: Catálogos financeiros (participantes, categorias, centros de custo e contas financeiras)
   - name: FinancialRecords
@@ -132,6 +135,12 @@ components:
     ClearSessionCookie:
       description: "Limpa o cookie HttpOnly `clareza_session` no navegador (`Max-Age=0`; adiciona `Secure` em HTTPS ou quando `hsts-enabled=true`)."
       required: true
+      schema:
+        type: string
+        example: "clareza_session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0"
+    OptionalClearSessionCookie:
+      description: "Enviado opcionalmente com `Max-Age=0` apenas quando a sessão revogada coincide com a sessão atual do solicitante em `POST /me/sessions/{id}/revoke` ou `POST /iam/sessions/{id}/revoke`."
+      required: false
       schema:
         type: string
         example: "clareza_session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0"
@@ -243,11 +252,14 @@ components:
             Código estável de erro de máquina. Catálogo completo:
             400: `INVALID_CONTEXT_SELECTION`;
             401: `AUTHENTICATION_REQUIRED`, `INVALID_CREDENTIALS`;
-            403: `FORBIDDEN`, `IDENTITY_NOT_AUTHORIZED`, `NO_ACTIVE_MEMBERSHIP`, `TENANT_ISOLATION_VIOLATION`;
+            403: `FORBIDDEN`, `IDENTITY_NOT_AUTHORIZED`, `NO_ACTIVE_MEMBERSHIP`, `TENANT_ISOLATION_VIOLATION`,
+            `PRIVILEGE_ESCALATION_FORBIDDEN`;
             404: `NOT_FOUND`, `PARTY_NOT_FOUND`, `CATEGORY_NOT_FOUND`, `COST_CENTER_NOT_FOUND`,
             `FINANCIAL_RECORD_NOT_FOUND`, `SETTLEMENT_NOT_FOUND`, `BANK_ACCOUNT_NOT_FOUND`,
             `BANK_TRANSACTION_NOT_FOUND`, `RECONCILIATION_NOT_FOUND`, `ACCOUNTING_ACCOUNT_NOT_FOUND`,
-            `JOURNAL_ENTRY_NOT_FOUND`, `ACCOUNTING_PERIOD_NOT_FOUND`;
+            `JOURNAL_ENTRY_NOT_FOUND`, `ACCOUNTING_PERIOD_NOT_FOUND`,
+            `COMPANY_NOT_FOUND`, `BRANCH_NOT_FOUND`, `ROLE_NOT_FOUND`, `USER_NOT_FOUND`,
+            `MEMBERSHIP_NOT_FOUND`, `SESSION_NOT_FOUND`;
             409: `IDEMPOTENCY_CONFLICT`, `FINANCIAL_CATALOG_CONFLICT`, `FINANCIAL_RECORD_CANCELLED`,
             `FINANCIAL_RECORD_ALREADY_SETTLED`, `SETTLEMENT_AMOUNT_EXCEEDS_OPEN_BALANCE`,
             `FINANCIAL_RECORD_ALREADY_CANCELLED`, `FINANCIAL_RECORD_HAS_SETTLEMENTS`,
@@ -257,7 +269,10 @@ components:
             `ACCOUNTING_ACCOUNT_CONFLICT`, `JOURNAL_ENTRY_NUMBER_CONFLICT`, `JOURNAL_ENTRY_SOURCE_CONFLICT`,
             `JOURNAL_ENTRY_NOT_DRAFT`, `JOURNAL_ENTRY_NOT_POSTED`, `JOURNAL_ENTRY_ALREADY_REVERSED`,
             `ACCOUNTING_PERIOD_CLOSED`, `ACCOUNTING_PERIOD_ALREADY_CLOSED`, `ACCOUNTING_PERIOD_NOT_CLOSED`,
-            `ACCOUNTING_PERIOD_HAS_DRAFTS`;
+            `ACCOUNTING_PERIOD_HAS_DRAFTS`,
+            `COMPANY_TAX_ID_CONFLICT`, `BRANCH_CODE_CONFLICT`, `USER_EMAIL_CONFLICT`,
+            `MEMBERSHIP_CONFLICT`, `LAST_ADMIN_PROTECTED`, `SELF_DEACTIVATION_FORBIDDEN`,
+            `LAST_ACTIVE_COMPANY_PROTECTED`, `USE_SELF_PASSWORD_CHANGE`, `SESSION_ALREADY_REVOKED`;
             422: `VALIDATION_ERROR`;
             429: `RATE_LIMIT_EXCEEDED`;
             503: `DATABASE_UNAVAILABLE`.
@@ -2354,6 +2369,604 @@ components:
           items:
             $ref: "#/components/schemas/DreSectionView"
 
+    # =========================================================================
+    # Administração IAM & Autoatendimento (`EPIC-09` — `CLZ-026` / `CLZ-027` — `ADR-009`)
+    # =========================================================================
+    CompanyStatus:
+      type: string
+      enum: [ACTIVE, INACTIVE, ARCHIVED]
+      description: "Espelha o enum PostgreSQL `company_status` (`V1__init.sql`)."
+
+    ExplanationLevel:
+      type: string
+      enum: [ESSENTIAL, MANAGERIAL, TECHNICAL]
+      description: "Espelha `users_explanation_level_check` (`V1__init.sql`)."
+
+    MembershipScope:
+      type: string
+      enum: [TENANT, COMPANY, BRANCH]
+      description: "Espelha o enum PostgreSQL `membership_scope` (`V1__init.sql`)."
+
+    UserSessionStatus:
+      type: string
+      enum: [ACTIVE, REVOKED, EXPIRED]
+      description: "Estado derivado no servidor a partir de `revoked_at` e `expires_at` (`user_sessions`)."
+
+    IamCompanyView:
+      type: object
+      required: [id, tenantId, legalName, tradeName, taxId, countryCode, currencyCode, timezone, status, createdAt, updatedAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        tenantId:
+          type: string
+          format: uuid
+        legalName:
+          type: string
+        tradeName:
+          type: [string, "null"]
+        taxId:
+          type: string
+        countryCode:
+          type: string
+          pattern: "^[A-Z]{2}$"
+        currencyCode:
+          type: string
+          pattern: "^[A-Z]{3}$"
+        timezone:
+          type: string
+        status:
+          $ref: "#/components/schemas/CompanyStatus"
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    CreateCompanyRequest:
+      type: object
+      additionalProperties: false
+      required: [legalName, taxId]
+      properties:
+        legalName:
+          type: string
+          minLength: 1
+          maxLength: 180
+        tradeName:
+          type: [string, "null"]
+          maxLength: 180
+        taxId:
+          type: string
+          minLength: 1
+          maxLength: 24
+        countryCode:
+          type: string
+          pattern: "^[A-Z]{2}$"
+          default: BR
+        currencyCode:
+          type: string
+          pattern: "^[A-Z]{3}$"
+          default: BRL
+        timezone:
+          type: string
+          minLength: 1
+          maxLength: 80
+          default: America/Manaus
+          description: "Fuso IANA da empresa validado por `ZoneId.of(...)` (padrão `America/Manaus`, conforme invariante da bancada)."
+
+    UpdateCompanyRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        legalName:
+          type: string
+          minLength: 1
+          maxLength: 180
+        tradeName:
+          type: [string, "null"]
+          maxLength: 180
+        taxId:
+          type: string
+          minLength: 1
+          maxLength: 24
+        timezone:
+          type: string
+          minLength: 1
+          maxLength: 80
+          description: "Fuso IANA válido (`ZoneId.of(...)`)."
+        status:
+          $ref: "#/components/schemas/CompanyStatus"
+          description: "Ao definir `ARCHIVED`, o servidor grava `deleted_at = now()`; ao restaurar para `ACTIVE` ou `INACTIVE`, limpa `deleted_at = null` (`companies_deleted_archived`). Arquivar/inativar a última empresa ativa retorna `409 LAST_ACTIVE_COMPANY_PROTECTED`."
+
+    IamCompanyCursorPageResponse:
+      type: object
+      required: [items, pageInfo]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/IamCompanyView"
+        pageInfo:
+          $ref: "#/components/schemas/PageInfo"
+
+    IamBranchView:
+      type: object
+      required: [id, tenantId, companyId, code, name, taxId, status, createdAt, updatedAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        tenantId:
+          type: string
+          format: uuid
+        companyId:
+          type: string
+          format: uuid
+        code:
+          type: string
+        name:
+          type: string
+        taxId:
+          type: [string, "null"]
+        status:
+          $ref: "#/components/schemas/CompanyStatus"
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    CreateBranchRequest:
+      type: object
+      additionalProperties: false
+      required: [companyId, code, name]
+      properties:
+        companyId:
+          type: string
+          format: uuid
+        code:
+          type: string
+          minLength: 1
+          maxLength: 40
+        name:
+          type: string
+          minLength: 1
+          maxLength: 160
+        taxId:
+          type: [string, "null"]
+          maxLength: 24
+
+    UpdateBranchRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        code:
+          type: string
+          minLength: 1
+          maxLength: 40
+        name:
+          type: string
+          minLength: 1
+          maxLength: 160
+        taxId:
+          type: [string, "null"]
+          maxLength: 24
+        status:
+          $ref: "#/components/schemas/CompanyStatus"
+          description: "Ao definir `ARCHIVED`, o servidor grava `deleted_at = now()`; ao restaurar para `ACTIVE`/`INACTIVE`, limpa `deleted_at = null` (`branches_deleted_archived`)."
+
+    IamBranchCursorPageResponse:
+      type: object
+      required: [items, pageInfo]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/IamBranchView"
+        pageInfo:
+          $ref: "#/components/schemas/PageInfo"
+
+    IamRoleView:
+      type: object
+      required: [id, tenantId, code, name, description, isSystem, permissions, effectivePermissions]
+      properties:
+        id:
+          type: string
+          format: uuid
+        tenantId:
+          type: string
+          format: uuid
+        code:
+          type: string
+        name:
+          type: string
+        description:
+          type: [string, "null"]
+        isSystem:
+          type: boolean
+        permissions:
+          type: array
+          description: "Permissões atribuídas diretamente ao papel na tabela `role_permissions`/`permissions`."
+          items:
+            type: string
+        effectivePermissions:
+          type: array
+          description: "Permissões efetivas expandidas por `RolePermissionsCatalog.expandEffectivePermissions` (usadas na regra anti-escalonamento de `ADR-009 §2.2`)."
+          items:
+            type: string
+
+    IamRoleListResponse:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/IamRoleView"
+
+    InitialMembershipRequest:
+      type: object
+      additionalProperties: false
+      required: [roleId, scope]
+      properties:
+        roleId:
+          type: string
+          format: uuid
+        scope:
+          $ref: "#/components/schemas/MembershipScope"
+        companyId:
+          type: [string, "null"]
+          format: uuid
+        branchId:
+          type: [string, "null"]
+          format: uuid
+        startsAt:
+          type: [string, "null"]
+          format: date-time
+        endsAt:
+          type: [string, "null"]
+          format: date-time
+
+    IamUserView:
+      type: object
+      description: "Projeção segura de `users` (Zero-PII/Zero-Secrets: nunca expõe `password_hash`)."
+      required: [id, tenantId, email, displayName, explanationLevel, locale, isActive, lastLoginAt, createdAt, updatedAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        tenantId:
+          type: string
+          format: uuid
+        email:
+          type: string
+          format: email
+        displayName:
+          type: string
+        explanationLevel:
+          $ref: "#/components/schemas/ExplanationLevel"
+        locale:
+          type: string
+        isActive:
+          type: boolean
+        lastLoginAt:
+          type: [string, "null"]
+          format: date-time
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    CreateUserRequest:
+      type: object
+      additionalProperties: false
+      required: [email, displayName, password]
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 254
+          description: "Normalizado para lowercase + trim (`users_email_normalized`)."
+        displayName:
+          type: string
+          minLength: 1
+          maxLength: 160
+        password:
+          type: string
+          minLength: 10
+          maxLength: 72
+          writeOnly: true
+          description: "Política de senha (`ADR-009 §2.4`): >= 10 caracteres, <= 72 bytes UTF-8 (`PASSWORD_TOO_LONG_BYTES`), ao menos 1 maiúscula, 1 minúscula e 1 dígito. Armazenada exclusivamente como hash BCrypt; jamais retornada ou logada."
+        explanationLevel:
+          $ref: "#/components/schemas/ExplanationLevel"
+          default: ESSENTIAL
+        locale:
+          type: string
+          minLength: 1
+          maxLength: 16
+          default: pt-BR
+        initialMembership:
+          anyOf:
+            - $ref: "#/components/schemas/InitialMembershipRequest"
+            - type: "null"
+          description: "Vínculo opcional criado atomicamente na mesma transação (sujeito às travas anti-escalonamento de `ADR-009 §2.2`)."
+
+    UpdateUserRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        displayName:
+          type: string
+          minLength: 1
+          maxLength: 160
+        email:
+          type: string
+          format: email
+          maxLength: 254
+        explanationLevel:
+          $ref: "#/components/schemas/ExplanationLevel"
+        locale:
+          type: string
+          minLength: 1
+          maxLength: 16
+        isActive:
+          type: boolean
+          description: "Desativar o próprio usuário retorna `409 SELF_DEACTIVATION_FORBIDDEN`; desativar o último admin `TENANT` com `users.manage` retorna `409 LAST_ADMIN_PROTECTED`. Ao desativar (`false`), todas as sessões ativas do usuário são revogadas e todos os providers em `auth_identities` são desativados na mesma transação; ao reativar (`true`), o servidor limpa `deleted_at = null` (`users_deleted_inactive`)."
+
+    AdminResetPasswordRequest:
+      type: object
+      additionalProperties: false
+      required: [newPassword]
+      properties:
+        newPassword:
+          type: string
+          minLength: 10
+          maxLength: 72
+          writeOnly: true
+          description: "Nova senha provisória (>= 10 caracteres, <= 72 bytes UTF-8, maiúscula + minúscula + dígito). Revoga 100% das sessões ativas do usuário alvo."
+
+    ChangeOwnPasswordRequest:
+      type: object
+      additionalProperties: false
+      required: [currentPassword, newPassword]
+      properties:
+        currentPassword:
+          type: string
+          minLength: 1
+          maxLength: 128
+          writeOnly: true
+        newPassword:
+          type: string
+          minLength: 10
+          maxLength: 72
+          writeOnly: true
+          description: "Nova senha (>= 10 caracteres, <= 72 bytes UTF-8, maiúscula + minúscula + dígito, diferente da senha atual `PASSWORD_SAME_AS_CURRENT`). Revoga todas as demais sessões ativas preservando a sessão corrente."
+
+    PasswordChangeResultView:
+      type: object
+      description: "Metadados seguros de alteração/reset de senha (sem senha nem hash; seguro para `idempotency_records`)."
+      required: [changed, revokedSessionsCount]
+      properties:
+        changed:
+          type: boolean
+        revokedSessionsCount:
+          type: integer
+          minimum: 0
+
+    IamUserCursorPageResponse:
+      type: object
+      required: [items, pageInfo]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/IamUserView"
+        pageInfo:
+          $ref: "#/components/schemas/PageInfo"
+
+    IamMembershipView:
+      type: object
+      required:
+        - id
+        - tenantId
+        - userId
+        - userEmail
+        - userDisplayName
+        - roleId
+        - roleCode
+        - roleName
+        - scope
+        - companyId
+        - companyName
+        - branchId
+        - branchName
+        - isActive
+        - startsAt
+        - endsAt
+        - createdAt
+        - updatedAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        tenantId:
+          type: string
+          format: uuid
+        userId:
+          type: string
+          format: uuid
+        userEmail:
+          type: string
+          format: email
+        userDisplayName:
+          type: string
+        roleId:
+          type: string
+          format: uuid
+        roleCode:
+          type: string
+        roleName:
+          type: string
+        scope:
+          $ref: "#/components/schemas/MembershipScope"
+        companyId:
+          type: [string, "null"]
+          format: uuid
+        companyName:
+          type: [string, "null"]
+        branchId:
+          type: [string, "null"]
+          format: uuid
+        branchName:
+          type: [string, "null"]
+        isActive:
+          type: boolean
+        startsAt:
+          type: [string, "null"]
+          format: date-time
+        endsAt:
+          type: [string, "null"]
+          format: date-time
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    CreateMembershipRequest:
+      type: object
+      additionalProperties: false
+      required: [userId, roleId, scope]
+      properties:
+        userId:
+          type: string
+          format: uuid
+        roleId:
+          type: string
+          format: uuid
+        scope:
+          $ref: "#/components/schemas/MembershipScope"
+        companyId:
+          type: [string, "null"]
+          format: uuid
+        branchId:
+          type: [string, "null"]
+          format: uuid
+        startsAt:
+          type: [string, "null"]
+          format: date-time
+        endsAt:
+          type: [string, "null"]
+          format: date-time
+
+    UpdateMembershipRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        roleId:
+          type: string
+          format: uuid
+        scope:
+          $ref: "#/components/schemas/MembershipScope"
+        companyId:
+          type: [string, "null"]
+          format: uuid
+        branchId:
+          type: [string, "null"]
+          format: uuid
+        isActive:
+          type: boolean
+        startsAt:
+          type: [string, "null"]
+          format: date-time
+        endsAt:
+          type: [string, "null"]
+          format: date-time
+
+    IamMembershipCursorPageResponse:
+      type: object
+      required: [items, pageInfo]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/IamMembershipView"
+        pageInfo:
+          $ref: "#/components/schemas/PageInfo"
+
+    UserSessionView:
+      type: object
+      description: "Projeção segura de `user_sessions` (Zero-PII/Zero-Secrets: nunca expõe `token_hash` nem `ip_hash`)."
+      required: [id, tenantId, userId, authenticationSource, userAgent, isCurrent, status, createdAt, expiresAt, revokedAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        tenantId:
+          type: string
+          format: uuid
+        userId:
+          type: string
+          format: uuid
+        userEmail:
+          type: [string, "null"]
+          format: email
+        userDisplayName:
+          type: [string, "null"]
+        authenticationSource:
+          type: string
+        userAgent:
+          type: [string, "null"]
+        isCurrent:
+          type: boolean
+          description: "Verdadeiro quando a sessão coincide com `ClarezaAuthenticationFilter.CURRENT_SESSION_ID_ATTR` da requisição atual."
+        status:
+          $ref: "#/components/schemas/UserSessionStatus"
+        createdAt:
+          type: string
+          format: date-time
+        expiresAt:
+          type: string
+          format: date-time
+        revokedAt:
+          type: [string, "null"]
+          format: date-time
+
+    UserSessionCursorPageResponse:
+      type: object
+      required: [items, pageInfo]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/UserSessionView"
+        pageInfo:
+          $ref: "#/components/schemas/PageInfo"
+
+    SessionRevokeResultView:
+      type: object
+      required: [id, userId, revoked, revokedAt, wasCurrentSession]
+      properties:
+        id:
+          type: string
+          format: uuid
+        userId:
+          type: string
+          format: uuid
+        revoked:
+          type: boolean
+        revokedAt:
+          type: string
+          format: date-time
+        wasCurrentSession:
+          type: boolean
+
 paths:
   # ===========================================================================
   # IAM — AuthController (/auth/login, /auth/logout) e MeController (/me)
@@ -2408,7 +3021,7 @@ paths:
       summary: Revoga a sessão autenticada atual em `user_sessions` (`revoked_at = now()`) e limpa o cookie `clareza_session`
       description: >
         Exige sessão autenticada (`BearerSession` ou cookie `clareza_session`).
-        Executa `UPDATE user_sessions SET revoked_at = now()` sob `SET LOCAL ROLE clarity_app` + RLS (`user_sessions_isolation` / `V9`)
+        Executa `UPDATE user_sessions SET revoked_at = now()` sob `SET LOCAL ROLE clarity_app` + RLS (`user_sessions_update` / `V9` / `V13`)
         e envia header `Set-Cookie` com `Max-Age=0` para remover o cookie do navegador. Sem corpo de requisição ou resposta (`204 No Content`).
       parameters:
         - $ref: "#/components/parameters/RequestIdHeader"
@@ -2448,6 +3061,819 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "503":
           $ref: "#/components/responses/ServiceUnavailable"
+
+  /me/password:
+    post:
+      tags: [IAM]
+      operationId: changeOwnPassword
+      summary: "Altera a senha do próprio usuário autenticado e revoga as demais sessões ativas (`CLZ-027`)"
+      description: >
+        Qualquer usuário autenticado pode alterar a própria senha (`ADR-009 §2.4`), inclusive usuários `BRANCH` sem filial selecionada (`allowWithoutBranch`).
+        Valida `currentPassword` em tempo constante **dentro** do callback de `IdempotencyExecutor` (`401 INVALID_CREDENTIALS` se incorreta, preservando replay idempotente `200`),
+        impõe política de senha (`>= 10` chars, `<= 72` bytes UTF-8, maiúscula + minúscula + dígito, diferente da atual),
+        atualiza `users.password_hash` via BCrypt, revoga todas as demais sessões ativas (`id <> currentSessionId`)
+        e registra `audit_logs` com `redacted_fields: ["password_hash"]`.
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/CompanyIdHeader"
+        - $ref: "#/components/parameters/BranchIdHeader"
+        - $ref: "#/components/parameters/RequestIdHeader"
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChangeOwnPasswordRequest"
+      responses:
+        "200":
+          description: "Senha alterada e demais sessões ativas revogadas"
+          headers:
+            Idempotency-Replayed:
+              $ref: "#/components/headers/IdempotencyReplayed"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PasswordChangeResultView"
+        "400":
+          $ref: "#/components/responses/BadRequestContext"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+
+  /me/sessions:
+    get:
+      tags: [IAM]
+      operationId: listOwnSessions
+      summary: "Lista sessões do próprio usuário autenticado (`user_sessions`) com paginação keyset (`CLZ-027`)"
+      description: >
+        Retorna exclusivamente sessões do usuário autenticado (`user_id = ctx.userId()`), ordenadas por `(created_at DESC, id DESC)`
+        via `BoundCursorCodec`. Marca `isCurrent: true` na sessão corrente. Nunca expõe `token_hash` nem `ip_hash`.
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/CompanyIdHeader"
+        - $ref: "#/components/parameters/BranchIdHeader"
+        - $ref: "#/components/parameters/RequestIdHeader"
+        - name: activeOnly
+          in: query
+          required: false
+          description: "Quando `true`, retorna apenas sessões com `revoked_at IS NULL AND expires_at > now()`."
+          schema:
+            type: boolean
+            default: false
+        - $ref: "#/components/parameters/CursorQuery"
+        - $ref: "#/components/parameters/LimitQuery"
+      responses:
+        "200":
+          description: "Página de sessões do próprio usuário"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserSessionCursorPageResponse"
+        "400":
+          $ref: "#/components/responses/BadRequestContext"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+
+  /me/sessions/{id}/revoke:
+    post:
+      tags: [IAM]
+      operationId: revokeOwnSession
+      summary: "Revoga uma sessão pertencente ao próprio usuário autenticado (`CLZ-027`)"
+      description: >
+        Marca `revoked_at = now()` na sessão do próprio usuário (`user_id = ctx.userId()`).
+        Sessão inexistente ou de outro usuário retorna `404 SESSION_NOT_FOUND`; sessão já revogada retorna `409 SESSION_ALREADY_REVOKED`.
+        Quando a sessão revogada é a sessão atual (`wasCurrentSession: true`), também envia `Set-Cookie` com `Max-Age=0`.
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/CompanyIdHeader"
+        - $ref: "#/components/parameters/BranchIdHeader"
+        - $ref: "#/components/parameters/RequestIdHeader"
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: "Sessão revogada"
+          headers:
+            Idempotency-Replayed:
+              $ref: "#/components/headers/IdempotencyReplayed"
+            Set-Cookie:
+              $ref: "#/components/headers/OptionalClearSessionCookie"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionRevokeResultView"
+        "400":
+          $ref: "#/components/responses/BadRequestContext"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+
+  # ===========================================================================
+  # Administração IAM — IamAdministrationController (`CLZ-026` e `CLZ-027` — `ADR-009`)
+  # ===========================================================================
+  /iam/companies:
+    get:
+      tags: [IAMAdmin]
+      operationId: listIamCompanies
+      summary: "Lista empresas autorizadas no tenant (`companies`) com paginação keyset `(legal_name ASC, id ASC)` (`CLZ-026`)"
+      description: "Exige `company.read` ou `users.manage`. Filtrado por RLS (`companies_select` em `V13`)."
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/CompanyIdHeader"
+        - $ref: "#/components/parameters/BranchIdHeader"
+        - $ref: "#/components/parameters/RequestIdHeader"
+        - name: status
+          in: query
+          required: false
+          schema:
+            $ref: "#/components/schemas/CompanyStatus"
+        - $ref: "#/components/parameters/CursorQuery"
+        - $ref: "#/components/parameters/LimitQuery"
+      responses:
+        "200":
+          description: "Página de empresas"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IamCompanyCursorPageResponse"
+        "400":
+          $ref: "#/components/responses/BadRequestContext"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+    post:
+      tags: [IAMAdmin]
+      operationId: createIamCompany
+      summary: "Cadastra nova empresa (`companies`) no tenant ativo (`CLZ-026`)"
+      description: "Exige `tenantWideAccess = true` e permissão `users.manage` ou `companies.manage` (`403 FORBIDDEN` para escopos `COMPANY`/`BRANCH`). Rejeita duplicidade de `taxId` com `409 COMPANY_TAX_ID_CONFLICT`."
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/CompanyIdHeader"
+        - $ref: "#/components/parameters/BranchIdHeader"
+        - $ref: "#/components/parameters/RequestIdHeader"
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateCompanyRequest"
+      responses:
+        "201":
+          description: "Empresa criada"
+          headers:
+            Idempotency-Replayed:
+              $ref: "#/components/headers/IdempotencyReplayed"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IamCompanyView"
+        "400":
+          $ref: "#/components/responses/BadRequestContext"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+
+  /iam/companies/{id}:
+    patch:
+      tags: [IAMAdmin]
+      operationId: updateIamCompany
+      summary: "Atualiza dados cadastrais ou status de uma empresa (`companies`) com guarda anti-lockout (`CLZ-026`)"
+      description: "Exige `tenantWideAccess = true` e `users.manage` ou `companies.manage`. Serializado via `pg_advisory_xact_lock('iam_admin_guard:' || tenantId)`; rejeita inativar/arquivar a última empresa ativa com `409 LAST_ACTIVE_COMPANY_PROTECTED`."
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/CompanyIdHeader"
+        - $ref: "#/components/parameters/BranchIdHeader"
+        - $ref: "#/components/parameters/RequestIdHeader"
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateCompanyRequest"
+      responses:
+        "200":
+          description: "Empresa atualizada"
+          headers:
+            Idempotency-Replayed:
+              $ref: "#/components/headers/IdempotencyReplayed"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IamCompanyView"
+        "400":
+          $ref: "#/components/responses/BadRequestContext"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+
+  /iam/branches:
+    get:
+      tags: [IAMAdmin]
+      operationId: listIamBranches
+      summary: "Lista filiais autorizadas (`branches`) com paginação keyset `(code ASC, id ASC)` (`CLZ-026`)"
+      description: "Exige `branch.read` ou `users.manage`. Quando `companyId` é omitido, filtra pela empresa ativa (`activeCompanyId`)."
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/CompanyIdHeader"
+        - $ref: "#/components/parameters/BranchIdHeader"
+        - $ref: "#/components/parameters/RequestIdHeader"
+        - name: companyId
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+        - name: status
+          in: query
+          required: false
+          schema:
+            $ref: "#/components/schemas/CompanyStatus"
+        - $ref: "#/components/parameters/CursorQuery"
+        - $ref: "#/components/parameters/LimitQuery"
+      responses:
+        "200":
+          description: "Página de filiais"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IamBranchCursorPageResponse"
+        "400":
+          $ref: "#/components/responses/BadRequestContext"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+    post:
+      tags: [IAMAdmin]
+      operationId: createIamBranch
+      summary: "Cadastra nova filial (`branches`) em empresa autorizada (`CLZ-026`)"
+      description: "Exige `requireCompanyScope()` (`TENANT` ou `COMPANY` da empresa alvo) e permissão `users.manage` ou `companies.manage` (`403 FORBIDDEN` para `BRANCH`). Duplicidade de `code` na empresa retorna `409 BRANCH_CODE_CONFLICT`."
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/CompanyIdHeader"
+        - $ref: "#/components/parameters/BranchIdHeader"
+        - $ref: "#/components/parameters/RequestIdHeader"
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateBranchRequest"
+      responses:
+        "201":
+          description: "Filial criada"
+          headers:
+            Idempotency-Replayed:
+              $ref: "#/components/headers/IdempotencyReplayed"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IamBranchView"
+        "400":
+          $ref: "#/components/responses/BadRequestContext"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+
+  /iam/branches/{id}:
+    patch:
+      tags: [IAMAdmin]
+      operationId: updateIamBranch
+      summary: "Atualiza código, nome, documento ou status de uma filial (`branches`) (`CLZ-026`)"
+      description: "Exige `requireCompanyScope()` sobre a empresa da filial e permissão `users.manage` ou `companies.manage`."
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/CompanyIdHeader"
+        - $ref: "#/components/parameters/BranchIdHeader"
+        - $ref: "#/components/parameters/RequestIdHeader"
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateBranchRequest"
+      responses:
+        "200":
+          description: "Filial atualizada"
+          headers:
+            Idempotency-Replayed:
+              $ref: "#/components/headers/IdempotencyReplayed"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IamBranchView"
+        "400":
+          $ref: "#/components/responses/BadRequestContext"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+
+  /iam/roles:
+    get:
+      tags: [IAMAdmin]
+      operationId: listIamRoles
+      summary: "Lista catálogo de papéis (`roles`) e permissões efetivas do tenant (`CLZ-026`)"
+      description: "Exige `requireCompanyScope()` e permissão `users.manage` ou `permissions.manage`. Somente leitura (`V13` revoga `INSERT`/`UPDATE`/`DELETE` em `roles`/`permissions`/`role_permissions` para `clarity_app`)."
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/CompanyIdHeader"
+        - $ref: "#/components/parameters/BranchIdHeader"
+        - $ref: "#/components/parameters/RequestIdHeader"
+      responses:
+        "200":
+          description: "Catálogo de papéis do tenant"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IamRoleListResponse"
+        "400":
+          $ref: "#/components/responses/BadRequestContext"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /iam/users:
+    get:
+      tags: [IAMAdmin]
+      operationId: listIamUsers
+      summary: "Lista usuários do escopo autorizado (`users`) com paginação keyset `(display_name ASC, id ASC)` (`CLZ-027`)"
+      description: "Exige `requireCompanyScope()` e `users.manage`. `TENANT` enxerga todos os usuários do tenant; `COMPANY` enxerga usuários vinculados às suas `allowedCompanyIds` (`users_select` em `V13`). Nunca expõe `password_hash`."
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/CompanyIdHeader"
+        - $ref: "#/components/parameters/BranchIdHeader"
+        - $ref: "#/components/parameters/RequestIdHeader"
+        - name: isActive
+          in: query
+          required: false
+          schema:
+            type: boolean
+        - name: search
+          in: query
+          required: false
+          description: "Filtro opcional case-insensitive por trecho de `display_name` ou `email` (vinculado ao `BoundCursorCodec`)."
+          schema:
+            type: string
+            maxLength: 100
+        - $ref: "#/components/parameters/CursorQuery"
+        - $ref: "#/components/parameters/LimitQuery"
+      responses:
+        "200":
+          description: "Página de usuários"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IamUserCursorPageResponse"
+        "400":
+          $ref: "#/components/responses/BadRequestContext"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+    post:
+      tags: [IAMAdmin]
+      operationId: createIamUser
+      summary: "Cria usuário (`users`), sincroniza `auth_identities` (`V13`) e opcionalmente cria membership inicial (`CLZ-027`)"
+      description: >
+        Exige `tenantWideAccess = true` e `users.manage` (`403 FORBIDDEN` para escopos `COMPANY`/`BRANCH`).
+        Valida política de senha (`>= 10` chars, `<= 72` bytes UTF-8), grava hash BCrypt, aciona trigger `SECURITY DEFINER`
+        `users_sync_auth_identity` (`V13`) e grava `audit_logs` com `redacted_fields: ["password_hash"]`.
+        E-mail duplicado no tenant retorna `409 USER_EMAIL_CONFLICT`.
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/CompanyIdHeader"
+        - $ref: "#/components/parameters/BranchIdHeader"
+        - $ref: "#/components/parameters/RequestIdHeader"
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateUserRequest"
+      responses:
+        "201":
+          description: "Usuário criado"
+          headers:
+            Idempotency-Replayed:
+              $ref: "#/components/headers/IdempotencyReplayed"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IamUserView"
+        "400":
+          $ref: "#/components/responses/BadRequestContext"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+
+  /iam/users/{id}:
+    patch:
+      tags: [IAMAdmin]
+      operationId: updateIamUser
+      summary: "Atualiza perfil ou ativa/desativa usuário (`users`) com travas anti-lockout e revogação de sessões (`CLZ-027`)"
+      description: >
+        Exige `tenantWideAccess = true` e `users.manage`.
+        Serializado via `pg_advisory_xact_lock('iam_admin_guard:' || tenantId)`.
+        Bloqueia autodesativação (`409 SELF_DEACTIVATION_FORBIDDEN`) e desativação do último admin `TENANT` com `users.manage` (`409 LAST_ADMIN_PROTECTED`).
+        Ao desativar (`isActive: false`), revoga 100% das sessões ativas do usuário na mesma transação e sincroniza `auth_identities` (`V13`).
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/CompanyIdHeader"
+        - $ref: "#/components/parameters/BranchIdHeader"
+        - $ref: "#/components/parameters/RequestIdHeader"
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateUserRequest"
+      responses:
+        "200":
+          description: "Usuário atualizado"
+          headers:
+            Idempotency-Replayed:
+              $ref: "#/components/headers/IdempotencyReplayed"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IamUserView"
+        "400":
+          $ref: "#/components/responses/BadRequestContext"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+
+  /iam/users/{id}/reset-password:
+    post:
+      tags: [IAMAdmin]
+      operationId: adminResetUserPassword
+      summary: "Redefine administrativamente a senha de outro usuário e revoga 100% das sessões ativas dele (`CLZ-027`)"
+      description: >
+        Exige `tenantWideAccess = true` e `users.manage`.
+        Proíbe resetar a própria senha por esta rota (`409 USE_SELF_PASSWORD_CHANGE` — utilize `POST /me/password`).
+        Atualiza `users.password_hash` via BCrypt, revoga todas as sessões ativas do usuário alvo e registra `audit_logs`
+        com `redacted_fields: ["password_hash"]`.
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/CompanyIdHeader"
+        - $ref: "#/components/parameters/BranchIdHeader"
+        - $ref: "#/components/parameters/RequestIdHeader"
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AdminResetPasswordRequest"
+      responses:
+        "200":
+          description: "Senha redefinida e sessões do usuário alvo revogadas"
+          headers:
+            Idempotency-Replayed:
+              $ref: "#/components/headers/IdempotencyReplayed"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PasswordChangeResultView"
+        "400":
+          $ref: "#/components/responses/BadRequestContext"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+
+  /iam/memberships:
+    get:
+      tags: [IAMAdmin]
+      operationId: listIamMemberships
+      summary: "Lista vínculos (`memberships`) autorizados com paginação keyset `(created_at DESC, id DESC)` (`CLZ-027`)"
+      description: "Exige `requireCompanyScope()` e `users.manage`. Filtrado por RLS (`memberships_select` em `V13`)."
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/CompanyIdHeader"
+        - $ref: "#/components/parameters/BranchIdHeader"
+        - $ref: "#/components/parameters/RequestIdHeader"
+        - name: userId
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+        - name: companyId
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+        - name: scope
+          in: query
+          required: false
+          schema:
+            $ref: "#/components/schemas/MembershipScope"
+        - name: isActive
+          in: query
+          required: false
+          schema:
+            type: boolean
+        - $ref: "#/components/parameters/CursorQuery"
+        - $ref: "#/components/parameters/LimitQuery"
+      responses:
+        "200":
+          description: "Página de memberships"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IamMembershipCursorPageResponse"
+        "400":
+          $ref: "#/components/responses/BadRequestContext"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+    post:
+      tags: [IAMAdmin]
+      operationId: createIamMembership
+      summary: "Concede vínculo (`memberships`) com travas estritas anti-escalonamento de escopo e permissões (`CLZ-027`)"
+      description: >
+        Exige `requireCompanyScope()` e `users.manage`.
+        Valida previamente a visibilidade do `userId` alvo via `SELECT id FROM users WHERE id = ?` sob `clarity_app` + RLS (`404 USER_NOT_FOUND` se fora do escopo do operador).
+        Anti-escalonamento (`ADR-009 §2.2`): operador sem `tenantWideAccess` não pode criar vínculo `TENANT` nem fora de `allowedCompanyIds`;
+        nenhum operador pode atribuir papel cujas permissões efetivas excedam suas próprias (`403 PRIVILEGE_ESCALATION_FORBIDDEN`).
+        Duplicidade nos índices parciais únicos (`memberships_*_scope_uq`) retorna `409 MEMBERSHIP_CONFLICT`.
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/CompanyIdHeader"
+        - $ref: "#/components/parameters/BranchIdHeader"
+        - $ref: "#/components/parameters/RequestIdHeader"
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateMembershipRequest"
+      responses:
+        "201":
+          description: "Membership criada"
+          headers:
+            Idempotency-Replayed:
+              $ref: "#/components/headers/IdempotencyReplayed"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IamMembershipView"
+        "400":
+          $ref: "#/components/responses/BadRequestContext"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+
+  /iam/memberships/{id}:
+    patch:
+      tags: [IAMAdmin]
+      operationId: updateIamMembership
+      summary: "Atualiza papel, escopo, vigência ou ativação de uma membership com anti-escalonamento e anti-lockout (`CLZ-027`)"
+      description: >
+        Exige `requireCompanyScope()` e `users.manage`.
+        Serializado via `pg_advisory_xact_lock('iam_admin_guard:' || tenantId)`.
+        Aplica anti-escalonamento tanto sobre a membership existente quanto sobre o novo estado (`403 PRIVILEGE_ESCALATION_FORBIDDEN`)
+        e bloqueia revogar/rebaixar a última membership `TENANT` ativa com `users.manage` (`409 LAST_ADMIN_PROTECTED`).
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/CompanyIdHeader"
+        - $ref: "#/components/parameters/BranchIdHeader"
+        - $ref: "#/components/parameters/RequestIdHeader"
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateMembershipRequest"
+      responses:
+        "200":
+          description: "Membership atualizada"
+          headers:
+            Idempotency-Replayed:
+              $ref: "#/components/headers/IdempotencyReplayed"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IamMembershipView"
+        "400":
+          $ref: "#/components/responses/BadRequestContext"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+
+  /iam/sessions:
+    get:
+      tags: [IAMAdmin]
+      operationId: listIamSessions
+      summary: "Lista sessões (`user_sessions`) do tenant para auditoria e revogação administrativa (`CLZ-027`)"
+      description: "Exige `tenantWideAccess = true` e `users.manage` (Java + RLS `user_sessions_select` em `V13`). Paginação keyset `(created_at DESC, id DESC)`. Nunca expõe `token_hash` nem `ip_hash`."
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/CompanyIdHeader"
+        - $ref: "#/components/parameters/BranchIdHeader"
+        - $ref: "#/components/parameters/RequestIdHeader"
+        - name: userId
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+        - name: activeOnly
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: false
+        - $ref: "#/components/parameters/CursorQuery"
+        - $ref: "#/components/parameters/LimitQuery"
+      responses:
+        "200":
+          description: "Página de sessões do tenant"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserSessionCursorPageResponse"
+        "400":
+          $ref: "#/components/responses/BadRequestContext"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+
+  /iam/sessions/{id}/revoke:
+    post:
+      tags: [IAMAdmin]
+      operationId: revokeIamSession
+      summary: "Revoga administrativamente uma sessão ativa no tenant (`user_sessions.revoked_at = now()`) (`CLZ-027`)"
+      description: >
+        Exige `tenantWideAccess = true` e `users.manage` (Java + RLS `user_sessions_update` em `V13`).
+        Sessão inexistente retorna `404 SESSION_NOT_FOUND`; sessão já revogada retorna `409 SESSION_ALREADY_REVOKED`.
+        Registra evento em `audit_logs` sem expor `token_hash` nem `ip_hash`.
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/CompanyIdHeader"
+        - $ref: "#/components/parameters/BranchIdHeader"
+        - $ref: "#/components/parameters/RequestIdHeader"
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: "Sessão revogada administrativamente"
+          headers:
+            Idempotency-Replayed:
+              $ref: "#/components/headers/IdempotencyReplayed"
+            Set-Cookie:
+              $ref: "#/components/headers/OptionalClearSessionCookie"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionRevokeResultView"
+        "400":
+          $ref: "#/components/responses/BadRequestContext"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
 
   # ===========================================================================
   # Catálogos Financeiros — FinancialCatalogsController

@@ -1,9 +1,10 @@
 # ESTADO ATUAL — Mourão Clareza Contábil e Financeira
 
-**Última atualização:** 2026-12-06  
+**Última atualização:** 2026-12-16 (fechamento de `EPIC-09` — `CLZ-026`, `CLZ-027`, `CLZ-028` APROVADAS)  
 **Repositório Oficial:** `/home/luiz/IdeaProjects/clareza-contabil`  
-**Épico Ativo:** `EPIC-08` (Sprints 11–12 — Observabilidade, Hardening HTTP/Segurança, Cutover & Descomissionamento do Legado)  
-**Task Ativa:** `CLZ-025` (Cutover Final e Arquivamento Definitivo do Legado — única task restante, aguardando validação final humana conforme [`docs/CHECKLIST_CUTOVER_CLZ025.md`](./CHECKLIST_CUTOVER_CLZ025.md))
+**Épicos Concluídos:** `EPIC-01` a `EPIC-07`, `EPIC-08` (`CLZ-023`, `CLZ-024`) e **`EPIC-09` (`CLZ-026`, `CLZ-027`, `CLZ-028` — `APROVADA`)**  
+**Única Task Restante:** `CLZ-025` (`EPIC-08` — Cutover Final e Arquivamento Definitivo do Legado; `27/28` tasks concluídas, aguardando validação final humana conforme [`docs/CHECKLIST_CUTOVER_CLZ025.md`](./CHECKLIST_CUTOVER_CLZ025.md))  
+**Baseline Atual:** Migrations `V1`–`V13` | **`44/44` Maven/Testcontainers PASS (`0` skipped)** | **`37/37` Vitest PASS** | OpenAPI `v1.2.0` (**`48` paths / `62` operations / `110` schemas, `0` broken refs**)
 
 ---
 
@@ -73,15 +74,36 @@ Todas as correções apontadas em [`docs/PLANO_CORRECAO_BACKEND_ALINHAMENTO_SQL_
 
 ---
 
-## 4. Fechamento de `CLZ-023` e `CLZ-024` (`EPIC-08` — APROVADAS) & Único Passo Restante (`CLZ-025`)
+## 4. Fechamento de `CLZ-023` e `CLZ-024` (`EPIC-08`), Entregas Pós-Gate (`V12` Auth + Docker `ADR-008`) & Único Passo Restante (`CLZ-025`)
 
-`CLZ-023` e `CLZ-024` (Backend + Frontend) foram concluídas e aprovadas integralmente nos gates de revisão adversarial (`revisor`: **0 bloqueantes, 0 importantes**) e qualidade (`qa`: **`40/40` testes Maven/Testcontainers `V1`–`V11` PASS, `0` skipped** + **`30/30` Vitest PASS** em 9 arquivos + `typecheck` + `vite build`):
+`CLZ-023` e `CLZ-024` (Backend + Frontend) foram concluídas e aprovadas integralmente nos gates de revisão adversarial (`revisor`: **0 bloqueantes, 0 importantes**) e qualidade, seguidas pelas entregas de autenticação por senha (`15f460b`) e containerização Docker (`2f4d72d`, `14bdb94`), totalizando em `main` (`14bdb94`): **`41/41` testes Maven/Testcontainers `V1`–`V12` PASS (`0` skipped)** + **`33/33` Vitest PASS** + `typecheck` + `vite build` + OpenAPI **`33` paths / `43` operations / `81` schemas (`0` broken refs)**:
 
 1. **`CLZ-023` (APROVADA — Observabilidade Estruturada sem PII, Métricas Micrometer & Probes Seguras — `ADR-008 §2`):**
    - Logging JSON estruturado (`NDJSON`) sem PII (`logback-spring.xml`, `RequestCorrelationFilter.REQUEST_ID_ATTR`, `MDC` com `requestId`/`tenantId`/`companyId`/`branchId`/`userId` e `httpPath` sanitizado/truncado sem `queryString`, `StatementCreatorUtils` em `WARN`, zero `rejectedValue`/PII em logs).
    - Métricas Micrometer de baixa cardinalidade (`clareza.*` com normalização/allowlist da tag `operation` sem UUIDs + HTTP/HikariCP) e probes separadas `/actuator/health/liveness` + `/readiness` (`PostgreSqlRlsReadinessHealthIndicator` verificando `clarity_app` e `rolbypassrls = false` com timeout curto, sem `Flyway.info()` por probe, `show-details: never` na porta pública e `.hasAuthority("audit.read")` em `/actuator/metrics/**` e `/prometheus`).
 2. **`CLZ-024` (APROVADA — Hardening HTTP/CORS/Rate Limit em 2 Estágios & Suíte Final de Segurança/Concorrência — `ADR-008 §3`):**
-   - Cabeçalhos HTTP (`CSP`, `HSTS` via `AnyRequestMatcher.INSTANCE`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Permissions-Policy`, `Cache-Control: no-store`), CORS estrito (`.cors(Customizer.withDefaults())`), `SecurityConfigurationGuard` (*fail-fast* em `prod`/`production`/`staging` e bloqueio de `CORS *` com `allow-credentials=true`), rate limiting em 2 estágios (`PreAuthIpRateLimitFilter` + `AuthenticatedTenantRateLimitFilter` via `server.forward-headers-strategy=native` e cap `maxEntries` LRU/*fail-closed* $\rightarrow$ `429 RATE_LIMIT_EXCEEDED` RFC 9457 + `Retry-After`) e suíte `SecurityAndMultiTenantHardeningIntegrationTest` (`40/40` PASS).
-   - Frontend React 19 preparado para `429 RATE_LIMIT_EXCEEDED` (`Retry-After`), `ApplicationErrorBoundary` seguro, CSP estrita e consistência operacional (`30/30` Vitest em 9 arquivos + `typecheck` + `build` PASS).
-3. **`CLZ-025` (ÚNICA TASK RESTANTE — aguarda validação final humana):**
-   - Executar o runbook de Go/No-Go, janela de cutover e descomissionamento controlado de `legacy/` descrito em [`docs/CHECKLIST_CUTOVER_CLZ025.md`](./CHECKLIST_CUTOVER_CLZ025.md) e [`ADR-008 §4`](../specs/adr/ADR-008-observability-hardening-and-cutover.md).
+   - Cabeçalhos HTTP (`CSP`, `HSTS` via `AnyRequestMatcher.INSTANCE`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Permissions-Policy`, `Cache-Control: no-store`), CORS estrito (`.cors(Customizer.withDefaults())`), `SecurityConfigurationGuard` (*fail-fast* em `prod`/`production`/`staging` e bloqueio de `CORS *` com `allow-credentials=true`), rate limiting em 2 estágios (`PreAuthIpRateLimitFilter` + `AuthenticatedTenantRateLimitFilter` via `server.forward-headers-strategy=native` e cap `maxEntries` LRU/*fail-closed* $\rightarrow$ `429 RATE_LIMIT_EXCEEDED` RFC 9457 + `Retry-After`) e suíte `SecurityAndMultiTenantHardeningIntegrationTest`.
+   - Frontend React 19 preparado para `429 RATE_LIMIT_EXCEEDED` (`Retry-After`), `ApplicationErrorBoundary` seguro, CSP estrita e consistência operacional.
+3. **Autenticação Real por Senha & Sessão Persistida (`15f460b` — `V12` + OpenAPI + React `LoginPage`):**
+   - Migration `V12__auth_login_credentials_lookup.sql` (consulta segura de credenciais `SECURITY DEFINER`), `AuthController` + `AuthService` (`POST /api/v1/auth/login` com BCrypt em tempo constante + cookie `HttpOnly` em `user_sessions` `V8`/`V9` sob `PreAuthIpRateLimitFilter`; `POST /api/v1/auth/logout` revogando `revoked_at = now()` sob `clarity_app` + RLS e limpando cookie `Max-Age=0`).
+   - Contrato OpenAPI [`specs/openapi/clareza-api-v1.yaml`](../specs/openapi/clareza-api-v1.yaml) atualizado (`33` paths, `43` operations, `81` schemas, `0` `$ref` quebradas) e Frontend React 19 com `LoginPage.tsx`, `auth-api.ts` e botão Sair no shell (`41/41` Maven/Testcontainers + `33/33` Vitest PASS).
+4. **Containerização Docker Endurecida (`ADR-008`) & Stack Local/Demo (`2f4d72d`, `14bdb94`):**
+   - `backend/Dockerfile`, `frontend/Dockerfile` e `frontend/nginx.conf` (CSP estrita, proxy `/api/` e headers de segurança).
+   - `docker-compose.yml` (produção *fail-fast* sem fallback inseguro), `docker-compose.dev.yml` (desenvolvimento com suporte a `--profile demo`), `docker-compose.demo.yml` (stack demo autocontida zero-`.env`), `.env.example`, `scripts/seed-local.sh`, `scripts/seed-demo-user.sql` e [`README.md`](../README.md) atualizado.
+5. **`CLZ-025` (ÚNICA TASK RESTANTE — aguarda validação final humana):**
+   - Executar o runbook de Go/No-Go, janela de cutover (`V8`–`V13`) e descomissionamento controlado de `legacy/` (incluindo symlink `_legacy_reference`) descrito em [`docs/CHECKLIST_CUTOVER_CLZ025.md`](./CHECKLIST_CUTOVER_CLZ025.md) e [`ADR-008 §4`](../specs/adr/ADR-008-observability-hardening-and-cutover.md).
+
+---
+
+## 5. Fechamento de `EPIC-09` (`CLZ-026`, `CLZ-027` e `CLZ-028` — APROVADA)
+
+`EPIC-09` (Gestão IAM, Multiempresa, Usuários, Papéis, Memberships & Ciclo de Vida de Sessões, regida por [`ADR-009`](../specs/adr/ADR-009-iam-administration-and-session-lifecycle.md)) foi concluída e **100% aprovada** nos gates de revisão adversarial (`revisor`) e qualidade (`qa`), elevando o repositório para **migrations `V1`–`V13`**, **`44/44` testes Maven/Testcontainers PASS (`0` skipped)**, **`37/37` testes Vitest PASS** (`typecheck` + `vite build` OK) e contrato OpenAPI `v1.2.0` com **`48` paths / `62` operations / `110` schemas (`0` broken refs)**:
+
+1. **`CLZ-026` (APROVADA — `V13__iam_administration_controls.sql`, Empresas, Filiais & Catálogo de Papéis):**
+   - Reutilização integral das tabelas IAM de `V1`/`V2`/`V8` (zero tabelas paralelas) endurecidas em `V13__iam_administration_controls.sql`: helpers `SECURITY DEFINER` (`app.current_user_has_tenant_permission`, `app.current_user_has_company_permission`) sem recursão RLS, trigger `users_sync_auth_identity` sincronizando `auth_identities` (`sites-siwc` + `password-session` + desativação de todos os providers), triggers anti-lockout `SECURITY DEFINER` (`users_mutation_guard`, `memberships_anti_lockout_guard`, `companies_last_active_guard`), `user_sessions_revocation_guard`, split de RLS em `companies`/`branches`/`memberships`/`users`/`user_sessions`, `REVOKE DELETE` físico em tabelas IAM mutáveis e `REVOKE INSERT, UPDATE, DELETE` em `tenants`/`roles`/`permissions`/`role_permissions`.
+   - `GET/POST /api/v1/iam/companies`, `PATCH /api/v1/iam/companies/{id}` (validação `ZoneId.of`, guarda `409 LAST_ACTIVE_COMPANY_PROTECTED`), `GET/POST /api/v1/iam/branches`, `PATCH /api/v1/iam/branches/{id}` e `GET /api/v1/iam/roles` (com `RolePermissionsCatalog` *fail-closed* expandindo `users.manage`, `permissions.manage`, `companies.manage` e 12 operações canônicas registradas em `ClarezaMetrics.ALLOWED_IDEMPOTENCY_OPERATIONS`), além de `ON CONFLICT DO UPDATE` em `scripts/seed-demo-user.sql`.
+2. **`CLZ-027` (APROVADA — Usuários, Memberships, Troca/Reset de Senha & Sessões Ativas):**
+   - `GET/POST /api/v1/iam/users`, `PATCH /api/v1/iam/users/{id}`, `POST /api/v1/iam/users/{id}/reset-password`, `GET/POST /api/v1/iam/memberships`, `PATCH /api/v1/iam/memberships/{id}`, `GET /api/v1/iam/sessions`, `POST /api/v1/iam/sessions/{id}/revoke`, `POST /api/v1/me/password`, `GET /api/v1/me/sessions` e `POST /api/v1/me/sessions/{id}/revoke`.
+   - `ClarezaAuthenticationFilter` expondo `CURRENT_SESSION_ID_ATTR` e estendendo `allowWithoutBranch` para `/api/v1/me/*`; `AuthService.login(...)` atualizando `users.last_login_at`; travas anti-escalonamento de escopo e permissões (`403 PRIVILEGE_ESCALATION_FORBIDDEN`), visibilidade RLS prévia de `userId` (`404 USER_NOT_FOUND`), anti-lockout concorrente via `pg_advisory_xact_lock` (`409 LAST_ADMIN_PROTECTED`, `409 SELF_DEACTIVATION_FORBIDDEN`), política de senha (`>= 10` chars, `<= 72` bytes UTF-8 BCrypt, verificação de `currentPassword` dentro do callback de `IdempotencyExecutor`) e Zero-PII/Zero-Secrets (`password_hash`/`token_hash`/`ip_hash` jamais expostos).
+3. **`CLZ-028` (APROVADA — Workspace de Administração IAM & Painel Minha Conta em React 19):**
+   - Fatia `frontend/src/features/iam-admin/` com abas Empresas & Filiais, Usuários & Memberships, Papéis e Sessões Ativas (controladas por permissões e `tenantWideAccess`), mais painel "Minha Conta" (troca de senha e gestão/revogação das próprias sessões com destaque "Sessão Atual"), respeitando `ADR-007` (*Zero-Trust* no `localStorage`) e validado em `37/37` testes Vitest.

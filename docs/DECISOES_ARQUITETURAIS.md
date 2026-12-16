@@ -17,6 +17,7 @@
 | **ADR-006** | [`ADR-006-idempotency-audit-and-bound-cursors.md`](../specs/adr/ADR-006-idempotency-audit-and-bound-cursors.md) | `shared`, controllers e services de negócio | Ao criar endpoints `POST` (mutações) ou `GET` paginados e erros HTTP | Exigir `IdempotencyExecutor`, gravar `AuditTrailService` (`integrity_hash`), paginar com `BoundCursorCodec` e erros RFC 9457. |
 | **ADR-007** | [`ADR-007-react19-frontend-and-context-safety.md`](../specs/adr/ADR-007-react19-frontend-and-context-safety.md) | `frontend` | Ao criar telas React, hooks de API ou alterar seletor de contexto | Zero-Trust no `localStorage` (`safeNavigationStorage`), `AbortController` contra *race conditions* e paleta Mourão Clareza. |
 | **ADR-008** | [`ADR-008-observability-hardening-and-cutover.md`](../specs/adr/ADR-008-observability-hardening-and-cutover.md) | `shared`, `iam`, `frontend`, operação | Ao implementar `EPIC-08` (`CLZ-023`, `CLZ-024`, `CLZ-025`) | Logs JSON sem PII (`MDC`), métricas Micrometer, probes seguras do Actuator, hardening HTTP/CORS/rate-limit e cutover controlado. |
+| **ADR-009** | [`ADR-009-iam-administration-and-session-lifecycle.md`](../specs/adr/ADR-009-iam-administration-and-session-lifecycle.md) | `iam`, `shared`, `frontend` | Ao implementar `EPIC-09` (`CLZ-026`, `CLZ-027`, `CLZ-028`) | Gestão IAM sobre tabelas `V1`–`V12` (`V13`), anti-escalonamento, anti-lockout (`LAST_ADMIN_PROTECTED`), sync `auth_identities` e sessões/senhas Zero-PII. |
 
 ---
 
@@ -29,3 +30,4 @@
 - **`CLZ-018` a `CLZ-019` (Workspaces React Financeiro & Conciliação):** `ADR-005`, `ADR-006`, `ADR-007`
 - **`CLZ-020` a `CLZ-022` (Motor Contábil de Partidas Dobradas — Fase 4):** `ADR-001`, `ADR-002`, `ADR-004`, `ADR-005`, `ADR-006`
 - **`CLZ-023` a `CLZ-025` (Observabilidade, Hardening & Cutover):** Todos (`ADR-001` a `ADR-008`, com foco principal em `ADR-008`)
+- **`CLZ-026` a `CLZ-028` (Gestão IAM, Multiempresa, Usuários, Papéis & Sessões):** `ADR-002`, `ADR-003`, `ADR-006`, `ADR-007`, `ADR-008`, `ADR-009`
