@@ -61,9 +61,8 @@ VALUES
     'demo@clareza.local',
     true
   )
-ON CONFLICT (id) DO UPDATE
-  SET provider = EXCLUDED.provider,
-      subject = EXCLUDED.subject,
+ON CONFLICT (tenant_id, user_id, provider) DO UPDATE
+  SET subject = EXCLUDED.subject,
       email = EXCLUDED.email,
       is_active = true;
 
@@ -82,15 +81,16 @@ VALUES (
   '10000000-0000-4000-8000-000000000001',
   '40000000-0000-4000-8000-000000000099',
   '50000000-0000-4000-8000-000000000001',
-  'COMPANY',
-  '20000000-0000-4000-8000-000000000001',
+  'TENANT',
+  NULL,
   NULL,
   true
 )
 ON CONFLICT (id) DO UPDATE
   SET role_id = EXCLUDED.role_id,
-      scope = EXCLUDED.scope,
-      company_id = EXCLUDED.company_id,
+      scope = 'TENANT',
+      company_id = NULL,
       branch_id = NULL,
-      is_active = true;
+      is_active = true,
+      updated_at = now();
 COMMIT;

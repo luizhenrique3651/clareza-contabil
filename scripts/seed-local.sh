@@ -98,10 +98,7 @@ VALUES (
   now() + interval '7 days',
   NULL
 )
-ON CONFLICT (token_hash) DO UPDATE
-  SET revoked_at = NULL,
-      expires_at = now() + interval '7 days',
-      user_agent = EXCLUDED.user_agent;
+ON CONFLICT (token_hash) DO NOTHING;
 COMMIT;
 SQL
 
