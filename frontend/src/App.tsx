@@ -3,25 +3,40 @@ import { QueryClientProvider, useQueryClient } from "@tanstack/react-query";
 import { ApplicationProvider, useApplicationContext } from "@/features/context-selector/ApplicationContext";
 import { AccountingWorkspace } from "@/features/accounting/AccountingWorkspace";
 import { LoginPage } from "@/features/auth/LoginPage";
+import { canManageIam } from "@/features/auth/permissions";
 import { FinancialWorkspace } from "@/features/financial/FinancialWorkspace";
+import { MyAccountModal } from "@/features/iam/components/MyAccountModal";
+import { IamWorkspace } from "@/features/iam/IamWorkspace";
 import { ReconciliationWorkspace } from "@/features/reconciliation/ReconciliationWorkspace";
 import { createClarezaQueryClient } from "@/shared/api/query-client";
 import { ApplicationErrorBoundary } from "@/shared/components/ApplicationErrorBoundary";
 
-type WorkspaceTab = "financial" | "reconciliation" | "accounting";
+type WorkspaceTab = "financial" | "reconciliation" | "accounting" | "iam";
 
 function CommandCenterShell() {
   const { viewState, identity, errorMessage, selectContext, logout } = useApplicationContext();
   const [activeTab, setActiveTab] = useState<WorkspaceTab>("financial");
   const [loggingOut, setLoggingOut] = useState(false);
+  const [myAccountOpen, setMyAccountOpen] = useState(false);
   const queryClient = useQueryClient();
+
+  const showIamTab = identity
+    ? canManageIam(identity.activeContext.permissions, identity.activeContext)
+    : false;
 
   useEffect(() => {
     if (viewState === "unauthenticated" || viewState === "forbidden") {
       queryClient.clear();
       setActiveTab("financial");
+      setMyAccountOpen(false);
     }
   }, [viewState, queryClient]);
+
+  useEffect(() => {
+    if (viewState === "authenticated" && !showIamTab && activeTab === "iam") {
+      setActiveTab("financial");
+    }
+  }, [viewState, showIamTab, activeTab]);
 
   if (viewState === "loading") {
     return (
@@ -67,6 +82,7 @@ function CommandCenterShell() {
   const isBranchScopedOnly =
     !activeContext.tenantWideAccess && activeContext.allowedCompanyIds.length === 0;
   const requiresBranchSelection = isBranchScopedOnly && !activeContext.branchId;
+  const contextKey = `${activeContext.tenantId}:${activeContext.companyId}:${activeContext.branchId ?? ""}`;
 
   return (
     <div style={{ minHeight: "100vh", display: "flex", flexDirection: "column" }}>
@@ -152,6 +168,15 @@ function CommandCenterShell() {
             type="button"
             className="clz-btn clz-btn-ghost"
             style={{ alignSelf: "flex-end" }}
+            onClick={() => setMyAccountOpen(true)}
+          >
+            Minha Conta
+          </button>
+
+          <button
+            type="button"
+            className="clz-btn clz-btn-ghost"
+            style={{ alignSelf: "flex-end" }}
             disabled={loggingOut}
             onClick={() => {
               setLoggingOut(true);
@@ -195,6 +220,17 @@ function CommandCenterShell() {
           >
             Contabilidade
           </button>
+          {showIamTab ? (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "iam"}
+              className={`clz-tab ${activeTab === "iam" ? "is-active" : ""}`}
+              onClick={() => setActiveTab("iam")}
+            >
+              Administração IAM
+            </button>
+          ) : null}
         </div>
 
         {requiresBranchSelection ? (
@@ -211,10 +247,41 @@ function CommandCenterShell() {
           <FinancialWorkspace />
         ) : activeTab === "reconciliation" ? (
           <ReconciliationWorkspace />
-        ) : (
+        ) : activeTab === "accounting" ? (
           <AccountingWorkspace />
+        ) : showIamTab ? (
+          <IamWorkspace
+            key={contextKey}
+            onCurrentSessionRevoked={() => {
+              void logout().finally(() => {
+                queryClient.clear();
+              });
+            }}
+          />
+        ) : (
+          <FinancialWorkspace />
         )}
       </main>
+
+      {myAccountOpen ? (
+        <MyAccountModal
+          key={contextKey}
+          context={{
+            tenantId: activeContext.tenantId,
+            companyId: activeContext.companyId,
+            branchId: activeContext.branchId,
+          }}
+          userName={user.name}
+          userEmail={user.email}
+          onClose={() => setMyAccountOpen(false)}
+          onCurrentSessionRevoked={() => {
+            setMyAccountOpen(false);
+            void logout().finally(() => {
+              queryClient.clear();
+            });
+          }}
+        />
+      ) : null}
     </div>
   );
 }

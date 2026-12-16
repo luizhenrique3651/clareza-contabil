@@ -143,6 +143,38 @@ export function canManageCompanyCatalogs(activeContext: {
   );
 }
 
+export function canManageIam(
+  permissions: readonly string[],
+  activeContext: {
+    companyId: string;
+    tenantWideAccess: boolean;
+    allowedCompanyIds: readonly string[];
+  },
+): boolean {
+  return (
+    canManageCompanyCatalogs(activeContext) &&
+    (hasPermission(permissions, "users.manage") ||
+      hasPermission(permissions, "companies.manage") ||
+      hasPermission(permissions, "permissions.manage"))
+  );
+}
+
+export function canManageTenantCompanies(
+  permissions: readonly string[],
+  activeContext: {
+    tenantWideAccess: boolean;
+  },
+): boolean {
+  return (
+    activeContext.tenantWideAccess &&
+    (hasPermission(permissions, "users.manage") || hasPermission(permissions, "companies.manage"))
+  );
+}
+
+export function canViewCompanies(permissions: readonly string[]): boolean {
+  return hasPermission(permissions, "company.read") || hasPermission(permissions, "users.manage");
+}
+
 export function canCancelRecordType(
   permissions: readonly string[],
   recordType: "PAYABLE" | "RECEIVABLE",
