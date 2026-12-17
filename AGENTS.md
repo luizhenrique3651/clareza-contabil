@@ -35,3 +35,4 @@ Para cada Task `CLZ-XXX` ativa:
    - **Frontend (React 19 + Vitest):** `npm --prefix frontend run typecheck && npm --prefix frontend run test && npm --prefix frontend run build`
 5. **Atualização Contínua de Documentação & Estado:**
    - Ao concluir cada Task/Épico, mantenha sincronizados: [`specs/adr/`](./specs/adr) (`ADR-00X`), [`specs/openapi/clareza-api-v1.yaml`](./specs/openapi/clareza-api-v1.yaml), [`docs/ESTADO_ATUAL.md`](./docs/ESTADO_ATUAL.md), [`docs/ROADMAP_MASTER.md`](./docs/ROADMAP_MASTER.md), [`docs/DECISOES_ARQUITETURAIS.md`](./docs/DECISOES_ARQUITETURAIS.md), [`docs/CHECKLIST_CUTOVER_CLZ025.md`](./docs/CHECKLIST_CUTOVER_CLZ025.md), [`README.md`](./README.md) e [`AGENTS.md`](./AGENTS.md), e faça commit atômico rastreável (sem `git push` sem confirmação).
+   - Para topologia multiagente, papéis e política de limpeza de contexto da bancada Egeon Deck, consulte [`docs/BANCADA_EGEON.md`](./docs/BANCADA_EGEON.md).
