@@ -1,7 +1,10 @@
 import React from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
+import { applyInitialTheme } from "./shared/theme/ThemeContext";
 import "./styles/theme.css";
+
+applyInitialTheme();
 
 const container = document.getElementById("root");
 if (!container) {

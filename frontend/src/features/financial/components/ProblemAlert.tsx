@@ -40,6 +40,11 @@ export function ProblemAlert({
             ))}
           </ul>
         ) : null}
+        {problem.requestId ? (
+          <p style={{ margin: "0.35rem 0 0", fontSize: "0.75rem", opacity: 0.8 }}>
+            Ref.: {problem.requestId}
+          </p>
+        ) : null}
       </div>
     );
   }
