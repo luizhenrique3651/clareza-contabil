@@ -25,6 +25,7 @@ Para cada Task `CLZ-XXX` ativa:
 1. **Spec First (`specs/`):** Verifique o contrato em [`specs/openapi/clareza-api-v1.yaml`](./specs/openapi/clareza-api-v1.yaml), os ADRs aplicáveis em [`specs/adr/`](./specs/adr) e as features BDD em [`specs/features/`](./specs/features).
 2. **Consultar Oráculo Legado (`legacy/`):** Sempre confira as regras de negócio, mensagens de erro, códigos de validação e invariantes SQL equivalentes em `legacy/server/*.mjs` e `legacy/tests/*.test.mjs`. Nunca reduza uma garantia existente e nunca edite nada em `legacy/`.
 3. **Implementação Limpa (`backend/` e `frontend/`):**
+   - **Padrões de Engenharia (Segurança, Manutenibilidade, Legibilidade e Coesão):** Código limpo, coeso e legível por humanos — responsabilidade única por módulo/componente, nomes claros, sem duplicação desnecessária, sem gambiarras ou estilos inline mágicos, e segurança *by design* (fail-closed, Zero-Trust, Zero-PII).
    - **Domínio Java (`*.domain.*`):** Puro, sem dependência de controllers; valores monetários exclusivamente via [`Money`](./backend/src/main/java/br/com/mouraoclareza/shared/domain/Money.java) (`BigDecimal` escala `4`, `ADR-005`).
    - **Schema Real (`V1`–`V13`):** Reutilize exclusivamente tabelas do schema Flyway aplicado; nunca altere migrations já aplicadas (`V1`–`V13`) nem invente tabelas paralelas.
    - **Transação e RLS (`RlsTransactionExecutor`):** Toda query ou comando de negócio deve rodar sob `SET LOCAL ROLE clarity_app` e `set_config('app.*', ..., true)` (`ADR-002`, `ADR-009`).

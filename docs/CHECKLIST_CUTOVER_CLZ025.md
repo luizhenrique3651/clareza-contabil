@@ -1,7 +1,7 @@
 # CHECKLIST EXECUTÁVEL DE CUTOVER E DESCOMISSIONAMENTO (`CLZ-025`)
 
-> **Referência normativa:** [`specs/adr/ADR-008-observability-hardening-and-cutover.md`](../specs/adr/ADR-008-observability-hardening-and-cutover.md) (§4) e [`specs/adr/ADR-009-iam-administration-and-session-lifecycle.md`](../specs/adr/ADR-009-iam-administration-and-session-lifecycle.md)  
-> **Escopo:** Promoção definitiva do stack **Java 21 (Spring Boot 3.3, Pure JDBC, Flyway `V1`–`V13`, PostgreSQL 16 RLS) + React 19 (Vite 6, TypeScript, TanStack Query)** para produção e arquivamento/descomissionamento do diretório congelado `legacy/` (e symlink `_legacy_reference`).
+> **Referência normativa:** [`specs/adr/ADR-007-react19-frontend-and-context-safety.md`](../specs/adr/ADR-007-react19-frontend-and-context-safety.md), [`specs/adr/ADR-008-observability-hardening-and-cutover.md`](../specs/adr/ADR-008-observability-hardening-and-cutover.md) (§4) e [`specs/adr/ADR-009-iam-administration-and-session-lifecycle.md`](../specs/adr/ADR-009-iam-administration-and-session-lifecycle.md)  
+> **Escopo:** Promoção definitiva do stack **Java 21 (Spring Boot 3.3, Pure JDBC, Flyway `V1`–`V13`, PostgreSQL 16 RLS) + React 19 (Vite 6, TypeScript, TanStack Query, Design System Semântico `--clz-*` Light/Dark)** para produção e arquivamento/descomissionamento do diretório congelado `legacy/` (e symlink `_legacy_reference`).
 
 ---
 
@@ -25,7 +25,7 @@ Nenhum cutover deve ser iniciado enquanto qualquer item abaixo falhar:
   ```
 
 ### 1.2. Frontend React 19 (Typecheck, Vitest e Build de Produção)
-- [x] Executar e confirmar 100% PASS sem erros nem mocks hardcoded nos módulos de autenticação, administração IAM/Minha Conta, financeiro, bancário e contábil *(verificado pós-`EPIC-09`: `typecheck` OK, `37/37` Vitest PASS, `vite build` OK)*:
+- [x] Executar e confirmar 100% PASS sem erros nem mocks hardcoded nos módulos de autenticação, administração IAM/Minha Conta, financeiro, bancário, contábil e Rebranding UI (`Private Banking` + `Swiss Grid`, 11 tokens `--clz-*` Light/Dark, `safeThemeStorage` Zero-Trust + `applyInitialTheme()` síncrono em `src/main.tsx` sem `<script>` inline, Sidebar com menu hambúrguer colapsável desktop/mobile + Topbar enxuta com `ThemeToggleButton` exibindo estado atual, WCAG AA e `tabular-nums`) *(verificado pós-Rebranding UI: `typecheck` OK, `44/44` Vitest PASS em `12` arquivos, `vite build` OK)*:
   ```bash
   npm --prefix frontend run typecheck && npm --prefix frontend run test && npm --prefix frontend run build
   ```
