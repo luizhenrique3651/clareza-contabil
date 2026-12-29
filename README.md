@@ -52,8 +52,8 @@ clareza-contabil/
 ├── frontend/                     # Frontend React 19 + Vite 6 + TypeScript 5 + TanStack Query + Dockerfile/Nginx
 │   └── src/
 │       ├── features/             # Módulos de negócio (auth, context-selector, financial, reconciliation, accounting, iam)
-│       ├── shared/api/           # Cliente HTTP tipado com suporte a RFC 9457, Retry-After (429) e cabeçalhos X-Clareza-*
-│       └── styles/               # Design System Mourão Clareza (Marinho, Dourado e Marfim)
+│       ├── shared/               # Cliente HTTP (RFC 9457, Retry-After), ThemeContext (Light/Dark Zero-Trust) e componentes visuais
+│       └── styles/               # Design System Semântico Mourão Clareza (Private Banking + Swiss Grid, Claro/Escuro, WCAG AA)
 ├── scripts/                      # Scripts operacionais de teste/seed local (bloqueados em produção)
 ├── docker-compose.yml            # Stack de produção (fail-fast ADR-008, STRICT_PRODUCTION_MODE=true)
 ├── docker-compose.dev.yml        # Override de desenvolvimento local (inclui --profile demo)
@@ -77,7 +77,7 @@ clareza-contabil/
   - [`ADR-004`](./specs/adr/ADR-004-accounting-engine-double-entry.md) — Motor Contábil de Partidas Dobradas, Integração Automática e Relatórios
   - [`ADR-005`](./specs/adr/ADR-005-monetary-precision-and-manaus-timezone.md) — Precisão Monetária `NUMERIC(19,4)` e Fuso `America/Manaus`
   - [`ADR-006`](./specs/adr/ADR-006-idempotency-audit-and-bound-cursors.md) — Idempotência, Auditoria Imutável, Cursores e RFC 9457
-  - [`ADR-007`](./specs/adr/ADR-007-react19-frontend-and-context-safety.md) — Frontend React 19, Prevenção de Corrida e *Zero-Trust*
+  - [`ADR-007`](./specs/adr/ADR-007-react19-frontend-and-context-safety.md) — Frontend React 19, Prevenção de Corrida, *Zero-Trust* e Design System Semântico Claro/Escuro (`--clz-*`, Sidebar + Topbar)
   - [`ADR-008`](./specs/adr/ADR-008-observability-hardening-and-cutover.md) — Observabilidade JSON Zero-PII, Hardening HTTP/Rate Limit e Cutover
   - [`ADR-009`](./specs/adr/ADR-009-iam-administration-and-session-lifecycle.md) — Gestão IAM, Multiempresa, Usuários, Papéis, Memberships, Senhas e Ciclo de Sessões (`V13`)
 

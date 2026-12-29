@@ -1,10 +1,10 @@
 # ESTADO ATUAL — Mourão Clareza Contábil e Financeira
 
-**Última atualização:** 2026-12-16 (fechamento de `EPIC-09` — `CLZ-026`, `CLZ-027`, `CLZ-028` APROVADAS)  
+**Última atualização:** 2026-12-17 (Rebranding UI `refact/rebrading-ui` APROVADO + `EPIC-09` APROVADA)  
 **Repositório Oficial:** `/home/luiz/IdeaProjects/clareza-contabil`  
-**Épicos Concluídos:** `EPIC-01` a `EPIC-07`, `EPIC-08` (`CLZ-023`, `CLZ-024`) e **`EPIC-09` (`CLZ-026`, `CLZ-027`, `CLZ-028` — `APROVADA`)**  
+**Épicos Concluídos:** `EPIC-01` a `EPIC-07`, `EPIC-08` (`CLZ-023`, `CLZ-024`), **`EPIC-09` (`CLZ-026`, `CLZ-027`, `CLZ-028` — `APROVADA`)** e **Rebranding UI (`refact/rebrading-ui` — `APROVADA`)**  
 **Única Task Restante:** `CLZ-025` (`EPIC-08` — Cutover Final e Arquivamento Definitivo do Legado; `27/28` tasks concluídas, aguardando validação final humana conforme [`docs/CHECKLIST_CUTOVER_CLZ025.md`](./CHECKLIST_CUTOVER_CLZ025.md))  
-**Baseline Atual:** Migrations `V1`–`V13` | **`44/44` Maven/Testcontainers PASS (`0` skipped)** | **`37/37` Vitest PASS** | OpenAPI `v1.2.0` (**`48` paths / `62` operations / `110` schemas, `0` broken refs**)
+**Baseline Atual:** Migrations `V1`–`V13` | **`44/44` Maven/Testcontainers PASS (`0` skipped)** | **`44/44` Vitest PASS (`12` arquivos)** | OpenAPI `v1.2.0` (**`48` paths / `62` operations / `110` schemas, `0` broken refs**)
 
 ---
 
@@ -107,3 +107,17 @@ Todas as correções apontadas em [`docs/PLANO_CORRECAO_BACKEND_ALINHAMENTO_SQL_
    - `ClarezaAuthenticationFilter` expondo `CURRENT_SESSION_ID_ATTR` e estendendo `allowWithoutBranch` para `/api/v1/me/*`; `AuthService.login(...)` atualizando `users.last_login_at`; travas anti-escalonamento de escopo e permissões (`403 PRIVILEGE_ESCALATION_FORBIDDEN`), visibilidade RLS prévia de `userId` (`404 USER_NOT_FOUND`), anti-lockout concorrente via `pg_advisory_xact_lock` (`409 LAST_ADMIN_PROTECTED`, `409 SELF_DEACTIVATION_FORBIDDEN`), política de senha (`>= 10` chars, `<= 72` bytes UTF-8 BCrypt, verificação de `currentPassword` dentro do callback de `IdempotencyExecutor`) e Zero-PII/Zero-Secrets (`password_hash`/`token_hash`/`ip_hash` jamais expostos).
 3. **`CLZ-028` (APROVADA — Workspace de Administração IAM & Painel Minha Conta em React 19):**
    - Fatia `frontend/src/features/iam-admin/` com abas Empresas & Filiais, Usuários & Memberships, Papéis e Sessões Ativas (controladas por permissões e `tenantWideAccess`), mais painel "Minha Conta" (troca de senha e gestão/revogação das próprias sessões com destaque "Sessão Atual"), respeitando `ADR-007` (*Zero-Trust* no `localStorage`) e validado em `37/37` testes Vitest.
+
+---
+
+## 6. Rebranding UI (`refact/rebrading-ui` — APROVADO)
+
+O **Rebranding UI** em `frontend/` (regido pela revisão de [`ADR-007`](../specs/adr/ADR-007-react19-frontend-and-context-safety.md)) foi **100% aprovado** por `revisor` e `qa`, elevando a suíte frontend para **`44/44` testes Vitest PASS (`12` arquivos)** + `typecheck` + `vite build` OK:
+
+1. **Identidade & Sistema de Design Semântico (`ADR-007 §3`):**
+   - Direção visual **Private Banking** no Shell, Login e cartões de KPI combinada com **Swiss Grid** nas tabelas operacionais e contábeis, preservando a marca **Mourão Clareza** (Marinho, Dourado e Marfim).
+   - **11 tokens semânticos CSS (`--clz-*`)** suportando `data-theme="light"` e `data-theme="dark"` com contraste **WCAG AA ($\ge 4.5:1$)** e `font-variant-numeric: tabular-nums` obrigatório em `Money`, KPIs e tabelas numéricas.
+2. **Zero-Trust & CSP Estrita (`ADR-007 §1` / `ADR-008`):**
+   - `safeThemeStorage` com allowlist fechada (`"light" | "dark"`) no `localStorage` (sem papéis, permissões, tokens ou segredos) e `applyInitialTheme()` síncrono em `src/main.tsx` — zero `<script>` inline em `index.html` e zero CDNs/fontes externas, preservando `default-src 'self'; script-src 'self'`.
+3. **Anatomia do Shell & Estados Visuais (`ADR-007 §4`):**
+   - **Sidebar fixa** (com menu hambúrguer colapsável em desktop e mobile/tablet, filtrada estritamente pelas permissões de `GET /api/v1/me`) + **Topbar enxuta** (seletor empresa/filial, `ThemeToggleButton` exibindo o estado atual, Minha Conta e Sair) e estados completos (`loading`/skeleton, `empty`, `error` RFC 9457, `disabled` e `prefers-reduced-motion`).
